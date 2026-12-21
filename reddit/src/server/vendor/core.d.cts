@@ -27,7 +27,10 @@ declare const RepoAge: {
     owner: string,
     repo: string,
     platform: Platform,
-    options?: {retryDelays?: number[]},
+    options?: {
+      retryDelays?: number[]
+      fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>
+    },
   ): Promise<RepoData>
   formatAge(from: string | Date, now?: Date): string
   tokenTag(token: string): string

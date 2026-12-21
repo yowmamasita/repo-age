@@ -18,6 +18,7 @@ import {
   handleEdit,
   handlePost,
   type Post,
+  runCleanups,
   validateCap,
 } from './app.ts'
 import RepoAge, {type Platform, type RepoData} from './vendor/core.cjs'
@@ -44,6 +45,10 @@ async function route(reqMsg: IncomingMessage): Promise<PartialJsonValue> {
       return onPostUpdate(await readJson<OnPostUpdateRequest>(reqMsg))
     case '/internal/on/post/delete':
       return onPostDelete(await readJson<OnPostDeleteRequest>(reqMsg))
+    case '/internal/scheduler/cleanup':
+      await readJson<unknown>(reqMsg)
+      console.log(`cleanup: ${await runCleanups(await deps())}`)
+      return {}
     case '/internal/menu/post/reply':
       return onMenuReply(await readJson<MenuItemRequest>(reqMsg))
     case '/internal/settings/validate-cap': {
@@ -230,8 +235,11 @@ async function deps(): Promise<Deps> {
     unbump: async key => {
       await redis.incrBy(key, -1)
     },
-    lookup: (owner, repo) =>
-      RepoAge.lookup(owner, repo, cache, {retryDelays: [1000, 3000]}),
+    lookup: (owner, repo, signal) =>
+      RepoAge.lookup(owner, repo, cache, {
+        retryDelays: [1000, 3000],
+        fetchImpl: (url, init) => fetch(url, {...init, signal}),
+      }),
     forgetRepo: async ({owner, repo}) => {
       const tags = new Set(['anon', RepoAge.tokenTag(await cache.token())])
       await redis.del(
@@ -249,11 +257,21 @@ async function deps(): Promise<Deps> {
       let c: Awaited<ReturnType<typeof reddit.getCommentById>>
       try {
         c = await reddit.getCommentById(commentId as `t1_${string}`)
-      } catch {
-        return // already gone
+      } catch (err) {
+        if (/not\s*found|404/i.test(String(err))) return // confirmed gone
+        throw err // may still be there: the caller retries
       }
+      if (c.authorName === '[deleted]' || c.body === '[deleted]' || c.removed)
+        return
       await c.delete()
     },
+    queueCleanup: async (postId, commentId) => {
+      await redis.hSet('cleanups', {[postId]: commentId})
+    },
+    dropCleanup: async postId => {
+      await redis.hDel('cleanups', [postId])
+    },
+    pendingCleanups: async () => (await redis.hGetAll('cleanups')) ?? {},
     appName: context.appName ?? 'repo-age',
     autoReply: (await settings.get<boolean>('autoReply')) ?? true,
     dailyCap: typeof cap === 'number' && cap >= 1 && cap <= 50 ? cap : 10,

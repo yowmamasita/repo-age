@@ -25,14 +25,19 @@ export type Deps = {
   /** Atomic counter created with its expiry; unbump gives a reservation back. */
   bump(key: string, seconds: number): Promise<number>
   unbump(key: string): Promise<void>
-  lookup(owner: string, repo: string): Promise<RepoData>
+  /** Looks a repository up; the signal aborts it (no late cache write) when the time budget runs out. */
+  lookup(owner: string, repo: string, signal: AbortSignal): Promise<RepoData>
   /** Drops the cached GitHub result for a repository (used when the post it came from is deleted). */
   forgetRepo(ref: RepoRef): Promise<void>
   /** Re-reads the post right before commenting (removed, locked, edited, deleted in the meantime). */
   recheck(postId: string): Promise<Post | undefined>
   comment(postId: string, text: string): Promise<{id: string}>
-  /** Deletes a reply; resolves when it is gone (already gone counts), throws when it may still be there. */
+  /** Deletes a reply; resolves when it is confirmed gone (already gone counts), throws when it may still be there. */
   deleteComment(commentId: string): Promise<void>
+  /** Durable queue of replies that must be deleted, retried by the scheduled cleanup until they are gone. */
+  queueCleanup(postId: string, commentId: string): Promise<void>
+  dropCleanup(postId: string): Promise<void>
+  pendingCleanups(): Promise<Record<string, string>>
   appName: string
   autoReply: boolean
   dailyCap: number
@@ -118,10 +123,14 @@ function stripCode(text: string): string {
 export function extractRepos(text: string, max = 3): RepoRef[] {
   const prose = stripCode(String(text || ''))
   const urls: string[] = []
+  // Reference definitions ([ref]: https://...) render nothing by themselves: keep them aside and use only the
+  // ones a reference in the text points to.
+  const defs = new Map<string, string>()
   let rest = prose.replace(
-    /^[ ]{0,3}\[[^\]]+\]:[ \t]*<?([^\s>]+)>?.*$/gm,
-    (_m, dest: string) => {
-      urls.push(dest) // reference definition: [ref]: https://...
+    /^[ ]{0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)>?.*$/gm,
+    (_m, label: string, dest: string) => {
+      const key = label.trim().toLowerCase()
+      if (!defs.has(key)) defs.set(key, dest)
       return ' '
     },
   )
@@ -132,7 +141,15 @@ export function extractRepos(text: string, max = 3): RepoRef[] {
       return ' '
     },
   )
-  rest = rest.replace(/\[[^\]]*\]/g, ' ') // remaining labels, e.g. [label][ref]
+  // [text][ref], [ref][] and [ref]: the destination comes from the definition; the text never counts.
+  rest = rest.replace(
+    /\[([^\]]*)\](?:\[([^\]]*)\])?/g,
+    (_m, text: string, ref: string | undefined) => {
+      const dest = defs.get((ref || text).trim().toLowerCase())
+      if (dest) urls.push(dest)
+      return ' '
+    },
+  )
   for (const m of rest.matchAll(
     /(?:^|[\s(<])((?:https?:\/\/)?(?:www\.)?github\.com\/[^\s)<>\]]+)/gi,
   )) {
@@ -219,20 +236,51 @@ function ineligible(post: Post, deps: Deps): string | null {
   return null
 }
 
-async function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('timed out')), ms)
-  })
-  try {
-    return await Promise.race([p, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 const lower = (r: RepoRef): string => `${r.owner}/${r.repo}`.toLowerCase()
 const replyKey = (id: string): string => `reply:${id}`
+
+/**
+ * Takes a reply down. The comment ID goes into the durable cleanup queue first and the repository names are
+ * erased, then the comment is deleted. If Reddit can't confirm the deletion this throws, and the scheduled
+ * cleanup (and any redelivered event) tries again. Safe to repeat.
+ */
+async function removeReply(
+  postId: string,
+  commentId: string,
+  deps: Deps,
+): Promise<void> {
+  await deps.queueCleanup(postId, commentId)
+  const reply = parseReply((await deps.getValue(replyKey(postId))) ?? '')
+  if (reply) {
+    await deps.setValue(
+      replyKey(postId),
+      JSON.stringify({commentId, repos: []} satisfies Reply),
+      MEMORY_DAYS * DAY,
+    )
+  }
+  await deps.deleteComment(commentId)
+  await deps.dropCleanup(postId)
+  await deps.deleteKey(`map:${postId}`)
+}
+
+/** Drops cached GitHub results for repositories this post linked, except those it still links. */
+async function forgetLooked(
+  postId: string,
+  deps: Deps,
+  stillLinked: Set<string> = new Set(),
+  extra: string[] = [],
+): Promise<void> {
+  const looked = parseList((await deps.getValue(`looked:${postId}`)) ?? '')
+  for (const name of new Set([...looked, ...extra].map(n => n.toLowerCase()))) {
+    if (stillLinked.has(name)) continue
+    const [owner = '', repo = ''] = name.split('/')
+    await deps.forgetRepo({owner, repo})
+  }
+  const keep = looked.filter(n => stillLinked.has(n))
+  if (keep.length)
+    await deps.setValue(`looked:${postId}`, JSON.stringify(keep), DAY)
+  else await deps.deleteKey(`looked:${postId}`)
+}
 
 /**
  * Handles one post. Delivery is at-least-once and several can run at once, so the reply is reserved atomically
@@ -256,17 +304,28 @@ export async function handlePost(
   await deps.setValue(`looked:${post.id}`, JSON.stringify(refs.map(lower)), DAY)
   const rows: {ref: RepoRef; data: RepoData}[] = []
   const deadline = deps.now() + LOOKUP_BUDGET_MS
-  for (const ref of refs) {
-    const left = deadline - deps.now()
-    if (left <= 0) break
-    try {
-      rows.push({
-        ref,
-        data: await withDeadline(deps.lookup(ref.owner, ref.repo), left),
-      })
-    } catch {
-      deps.log(`post ${post.id}: a lookup failed`)
+  const budget = new AbortController()
+  const timer = setTimeout(() => budget.abort(), LOOKUP_BUDGET_MS)
+  try {
+    for (const ref of refs) {
+      if (budget.signal.aborted || deps.now() >= deadline) break
+      try {
+        rows.push({
+          ref,
+          data: await deps.lookup(ref.owner, ref.repo, budget.signal),
+        })
+      } catch {
+        deps.log(`post ${post.id}: a lookup failed`)
+      }
     }
+  } finally {
+    clearTimeout(timer)
+    budget.abort() // nothing still running may write to the cache later
+  }
+  if (await deps.getValue(`deleted:${post.id}`)) {
+    // Deleted while we looked things up: whatever these lookups cached comes from the deleted post.
+    await forgetLooked(post.id, deps, new Set(), refs.map(lower))
+    return 'deleted'
   }
   if (!rows.length) return 'no repository could be looked up'
 
@@ -306,39 +365,71 @@ export async function handlePost(
     deps.log(`post ${post.id}: comment failed (not retried)`)
     return 'comment failed'
   }
-  await persist(deps, async () => {
-    await deps.setValue(
+
+  // The post -> comment map is what makes a later cleanup possible. If it can't be saved, take the reply down.
+  const saved = await persist(deps, () =>
+    deps.setValue(`map:${post.id}`, commentId, CLEANUP_DAYS * DAY),
+  )
+  if (!saved) {
+    try {
+      await removeReply(post.id, commentId, deps)
+      return 'reply removed: its record could not be saved'
+    } catch {
+      return 'reply could not be recorded; deletion queued'
+    }
+  }
+  await persist(deps, () =>
+    deps.setValue(
       replyKey(post.id),
       JSON.stringify({commentId, repos} satisfies Reply),
       MEMORY_DAYS * DAY,
-    )
-    await deps.setValue(`map:${post.id}`, commentId, CLEANUP_DAYS * DAY)
-  })
-  // Deleted while we were commenting: take the reply down again.
-  if (await deps.getValue(`deleted:${post.id}`)) {
-    await handleDelete(post.id, deps)
-    return 'post was deleted meanwhile; reply removed'
+    ),
+  )
+
+  // Deleted or edited while we were commenting: take the reply down again.
+  const after = (await deps.getValue(`deleted:${post.id}`))
+    ? undefined
+    : await deps.recheck(post.id)
+  const linkedAfter = new Set(
+    extractRepos(after?.selftext ?? '', 10).map(lower),
+  )
+  const changed = !after
+    ? 'post was deleted meanwhile'
+    : repos.some(r => !linkedAfter.has(r.toLowerCase()))
+      ? 'post was edited meanwhile'
+      : ''
+  if (changed) {
+    try {
+      await removeReply(post.id, commentId, deps)
+      if (!after) await forgetLooked(post.id, deps)
+      return `${changed}; reply removed`
+    } catch {
+      return `${changed}; reply deletion queued`
+    }
   }
   return `replied ${commentId}`
 }
 
-/** Writes that must not be lost after a comment went out: tried three times, then logged. */
-async function persist(deps: Deps, write: () => Promise<void>): Promise<void> {
+/** Writes that must not be lost after a comment went out: tried three times. */
+async function persist(
+  deps: Deps,
+  write: () => Promise<void>,
+): Promise<boolean> {
   for (let i = 0; i < 3; i++) {
     try {
       await write()
-      return
+      return true
     } catch {
-      deps.log('saving the reply record failed; trying again')
+      deps.log('saving a reply record failed')
     }
   }
-  deps.log('saving the reply record failed three times')
+  return false
 }
 
 /**
- * The post was deleted. Marks it first (so a reply still in flight removes itself), erases the repository names
+ * The post was deleted. Marks it first (so a reply still in flight removes itself), drops the repository names
  * and their cached GitHub results, then deletes the reply. Throws if the reply may still be there, so Reddit
- * delivers the event again; every step is safe to repeat.
+ * delivers the event again; the cleanup queue keeps it until it is gone.
  */
 export async function handleDelete(
   postId: string,
@@ -346,43 +437,61 @@ export async function handleDelete(
 ): Promise<string> {
   await deps.setValue(`deleted:${postId}`, '1', 2 * DAY)
   const reply = parseReply((await deps.getValue(replyKey(postId))) ?? '')
-  const looked = parseList((await deps.getValue(`looked:${postId}`)) ?? '')
-  for (const name of new Set(
-    [...(reply?.repos ?? []), ...looked].map(n => n.toLowerCase()),
-  )) {
-    const [owner = '', repo = ''] = name.split('/')
-    await deps.forgetRepo({owner, repo})
-  }
-  await deps.deleteKey(`looked:${postId}`)
+  await forgetLooked(postId, deps, new Set(), reply?.repos ?? [])
+  const queued = (await deps.pendingCleanups())[postId]
   const commentId =
-    reply?.commentId || (await deps.getValue(`map:${postId}`)) || ''
-  if (reply)
-    await deps.setValue(
-      replyKey(postId),
-      JSON.stringify({commentId, repos: []} satisfies Reply),
-      MEMORY_DAYS * DAY,
-    )
-  if (!commentId) return reply ? 'forgot it' : 'nothing to clean up'
-  await deps.deleteComment(commentId)
-  await deps.deleteKey(`map:${postId}`)
+    reply?.commentId || (await deps.getValue(`map:${postId}`)) || queued || ''
+  if (!commentId) {
+    if (reply)
+      await deps.setValue(
+        replyKey(postId),
+        JSON.stringify({commentId: '', repos: []} satisfies Reply),
+        MEMORY_DAYS * DAY,
+      )
+    return reply ? 'forgot it' : 'nothing to clean up'
+  }
+  await removeReply(postId, commentId, deps)
   return 'reply deleted'
 }
 
 /** The post was edited: if it no longer links every repository the reply describes, delete the reply. */
 export async function handleEdit(post: Post, deps: Deps): Promise<string> {
-  const reply = parseReply((await deps.getValue(replyKey(post.id))) ?? '')
-  if (!reply?.commentId || !reply.repos.length) return 'nothing to update'
   const linked = new Set(extractRepos(post.selftext, 10).map(lower))
+  await forgetLooked(post.id, deps, linked)
+  const queued = (await deps.pendingCleanups())[post.id]
+  if (queued) {
+    await removeReply(post.id, queued, deps)
+    return 'queued reply deleted'
+  }
+  const reply = parseReply((await deps.getValue(replyKey(post.id))) ?? '')
+  if (!reply?.commentId)
+    return reply
+      ? 'reply still being sent; it is checked again afterwards'
+      : 'nothing to update'
+  if (!reply.repos.length) return 'nothing to update'
   if (reply.repos.every(r => linked.has(r.toLowerCase())))
     return 'still accurate'
-  await deps.setValue(
-    replyKey(post.id),
-    JSON.stringify({commentId: reply.commentId, repos: []} satisfies Reply),
-    MEMORY_DAYS * DAY,
-  )
-  await deps.deleteComment(reply.commentId)
-  await deps.deleteKey(`map:${post.id}`)
+  await removeReply(post.id, reply.commentId, deps)
   return 'reply deleted after edit'
+}
+
+/** Scheduled task: retries every queued reply deletion. */
+export async function runCleanups(deps: Deps): Promise<string> {
+  let done = 0
+  let failed = 0
+  for (const [postId, commentId] of Object.entries(
+    await deps.pendingCleanups(),
+  )) {
+    try {
+      await deps.deleteComment(commentId)
+      await deps.dropCleanup(postId)
+      await deps.deleteKey(`map:${postId}`)
+      done += 1
+    } catch {
+      failed += 1
+    }
+  }
+  return `${done} reply deletions done, ${failed} still pending`
 }
 
 function parseReply(raw: string): Reply | null {

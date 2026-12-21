@@ -18,6 +18,14 @@
     "onPostUpdate": "/internal/on/post/update",
     "onPostDelete": "/internal/on/post/delete"
   },
+  "scheduler": {
+    "tasks": {
+      "cleanup": {
+        "endpoint": "/internal/scheduler/cleanup",
+        "cron": "17 * * * *"
+      }
+    }
+  },
   "menu": {
     "items": [
       {

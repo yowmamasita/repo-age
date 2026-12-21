@@ -9,6 +9,7 @@ import {
   handlePost,
   MEMORY_DAYS,
   type Post,
+  runCleanups,
   validateCap,
 } from './app.ts'
 import type {RepoData} from './vendor/core.cjs'
@@ -39,6 +40,7 @@ function fake(over: Partial<Deps> = {}) {
   const deleted: string[] = []
   const forgotten: string[] = []
   const logs: string[] = []
+  const cleanups = new Map<string, string>()
   let n = 0
   const deps: Deps = {
     reserve: async (key, value) => {
@@ -74,6 +76,13 @@ function fake(over: Partial<Deps> = {}) {
     deleteComment: async id => {
       deleted.push(id)
     },
+    queueCleanup: async (postId, commentId) => {
+      cleanups.set(postId, commentId)
+    },
+    dropCleanup: async postId => {
+      cleanups.delete(postId)
+    },
+    pendingCleanups: async () => Object.fromEntries(cleanups),
     appName: 'repo-age',
     autoReply: true,
     dailyCap: 2,
@@ -81,7 +90,7 @@ function fake(over: Partial<Deps> = {}) {
     log: msg => logs.push(msg),
     ...over,
   }
-  return {deps, store, sent, deleted, forgotten, logs}
+  return {deps, store, sent, deleted, forgotten, logs, cleanups}
 }
 
 test('extractRepos: link destinations and bare URLs on github.com only, outside code', () => {
@@ -359,9 +368,9 @@ test('two deliveries one after the other still reply once', async () => {
     release = r
   })
   const slowLookup = f.deps.lookup
-  f.deps.lookup = async (o, r) => {
+  f.deps.lookup = async (o, r, signal) => {
     await gate
-    return slowLookup(o, r)
+    return slowLookup(o, r, signal)
   }
   const first = handlePost(post(), f.deps)
   const second = handlePost(post(), f.deps)
@@ -471,5 +480,115 @@ test('extractRepos ignores double-backtick code, unclosed fences and reference l
   assert.deepEqual(
     extractRepos('see [the repo][r]\n\n[r]: https://github.com/real/dest'),
     [{owner: 'real', repo: 'dest'}],
+  )
+})
+
+test('an edit during submission is caught by the check after sending', async () => {
+  let reads = 0
+  const f = fake({
+    recheck: async id => {
+      reads += 1 // the first read is before sending, the second after
+      return post({
+        id,
+        selftext:
+          reads === 1
+            ? 'https://github.com/octocat/Hello-World'
+            : 'link edited out',
+      })
+    },
+  })
+  // the edit event itself arrives while the comment is pending
+  const sent = f.deps.comment
+  f.deps.comment = async (postId, text) => {
+    assert.match(
+      await handleEdit(post({selftext: 'link edited out'}), f.deps),
+      /still being sent/,
+    )
+    return sent(postId, text)
+  }
+  assert.equal(
+    await handlePost(post(), f.deps),
+    'post was edited meanwhile; reply removed',
+  )
+  assert.deepEqual(f.deleted, ['t1_1'])
+})
+
+test('a failed edit cleanup stays queued; the next event or the scheduled cleanup finishes it', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  const ok = f.deps.deleteComment
+  f.deps.deleteComment = async () => {
+    throw new Error('reddit down')
+  }
+  await assert.rejects(handleEdit(post({selftext: 'no links'}), f.deps))
+  assert.equal(f.cleanups.get('t3_abc'), 't1_1')
+  assert.deepEqual(JSON.parse(f.store.get('reply:t3_abc') ?? '{}').repos, []) // names erased anyway
+  f.deps.deleteComment = ok
+  assert.equal(
+    await runCleanups(f.deps),
+    '1 reply deletions done, 0 still pending',
+  )
+  assert.equal(f.cleanups.size, 0)
+  assert.deepEqual(f.deleted, ['t1_1'])
+})
+
+test('a redelivered edit retries a queued deletion', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  f.cleanups.set('t3_abc', 't1_1')
+  assert.equal(
+    await handleEdit(post({selftext: 'anything'}), f.deps),
+    'queued reply deleted',
+  )
+  assert.deepEqual(f.deleted, ['t1_1'])
+})
+
+test('if the post -> comment record cannot be saved, the reply is taken down', async () => {
+  const f = fake()
+  const set = f.deps.setValue
+  f.deps.setValue = async (key, value, seconds) => {
+    if (key.startsWith('map:')) throw new Error('redis down')
+    return set(key, value, seconds)
+  }
+  assert.equal(
+    await handlePost(post(), f.deps),
+    'reply removed: its record could not be saved',
+  )
+  assert.deepEqual(f.deleted, ['t1_1'])
+})
+
+test('lookups are aborted at the budget, and a deletion during lookups drops their cached results', async () => {
+  let seenSignal: AbortSignal | undefined
+  const f = fake()
+  f.deps.lookup = async (_o, _r, signal) => {
+    seenSignal = signal
+    await handleDelete('t3_abc', f.deps) // the post is deleted while we look things up
+    return data
+  }
+  assert.equal(await handlePost(post(), f.deps), 'deleted')
+  assert.ok(seenSignal?.aborted) // nothing still running may write to the cache later
+  assert.deepEqual(f.forgotten.sort(), [
+    'octocat/hello-world',
+    'octocat/hello-world',
+  ])
+  assert.equal(f.sent.length, 0)
+})
+
+test('an edit drops cached results for repositories the post no longer links', async () => {
+  const f = fake({lookup: async owner => ({...data, fullName: `${owner}/r`})})
+  f.store.set('looked:t3_abc', JSON.stringify(['a/r', 'b/r']))
+  await handleEdit(post({selftext: 'only https://github.com/b/r now'}), f.deps)
+  assert.deepEqual(f.forgotten, ['a/r'])
+  assert.deepEqual(JSON.parse(f.store.get('looked:t3_abc') ?? '[]'), ['b/r'])
+})
+
+test('unused reference definitions are not links', () => {
+  assert.deepEqual(
+    extractRepos('nothing here\n\n[unused]: https://github.com/never/rendered'),
+    [],
+  )
+  assert.deepEqual(
+    extractRepos('[used]\n\n[used]: https://github.com/shortcut/ref'),
+    [{owner: 'shortcut', repo: 'ref'}],
   )
 })
