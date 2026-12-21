@@ -33,6 +33,7 @@ None of these is a verdict, and none says anything about a particular project's 
 | Firefox | [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/repo-age/) | in Mozilla review |
 | Chrome, Edge, Brave | [Chrome Web Store](https://chromewebstore.google.com/detail/bkidiaaanlgikoojffgmdgchekpclgdk) | in review; meanwhile load the zip from [Releases](https://github.com/yowmamasita/repo-age/releases) unpacked |
 | Safari (macOS) | [Mac App Store](https://apps.apple.com/app/id6850031342) | in App Review |
+| Reddit communities (for moderators) | [Repo Age for Reddit](reddit/README.md), a Devvit app that replies to posts linking GitHub repositories | in Reddit's app review |
 
 ## What exactly it measures
 
@@ -52,14 +53,21 @@ Nothing is collected and there is no server. Your browser asks api.github.com ab
 
 ## How this project was built, and what keeps it from being slop
 
-Repo Age was written with AI: Claude Code (Claude Opus) wrote most of the code, and OpenAI's Codex reviewed it adversarially. Commits made this way say so in a `Co-Authored-By` line. A human decided what to build, read the reviews and approved what shipped.
+Repo Age was written with AI: Claude Code (Claude Opus) wrote most of the code, and OpenAI's Codex reviewed it adversarially. Commits made this way say so in a `Co-Authored-By` line. The maintainer decided what to build and where it ships; the tools did the writing and the checking described below.
 
 The same standard we ask of other projects applies here:
 
 - **Tested.** Unit tests for the age math, pagination, caching, rate limits, token changes and edge cases, run by CI on pushes to `main` and on pull requests. The parts unit tests can't reach (client-side navigation, browser storage, private windows, consent prompts) were checked by hand in real Chromium and Firefox on live GitHub pages, including profile and 404 pages, rate limits and repositories with over a million commits.
-- **Reviewed.** Changes were reviewed adversarially by a second model (Codex) over several passes, each finding fixed and the result reviewed again. Those reviews have so far found 33 problems in the extension and these docs, among them a wrong age on repositories with incomplete pagination, a race on fast navigation, private-window caching, a token still used after Firefox consent was withdrawn, and claims in these docs that went further than the facts. Fixes and their tests are in the commit history; behaviour only a browser can show (navigation, storage, consent) was checked by hand rather than by unit tests. A first Reddit bot design failed review and Reddit's own policy, so it was replaced (see `reddit/`).
+- **Reviewed.** Changes were reviewed adversarially by a second model (Codex) over many passes, each round of findings fixed and reviewed again. The reviews caught real problems, among them a wrong age on repositories with incomplete pagination, a race on fast navigation, private-window caching, a token still used after Firefox consent was withdrawn, and claims in these docs that went further than the facts. Fixes and their tests are in the commit history; behaviour only a browser can show (navigation, storage, consent) was checked by hand. A first Reddit bot design failed review and Reddit's own policy, so it was replaced by a Devvit app, which was tested end to end on a test community (reply, edit, delete). The last passes kept finding narrower edge cases; the ones not fixed are listed below rather than chased forever.
 - **Honest about limits.** The section above says what the numbers mean and where they can mislead.
-- **Small.** No runtime dependencies; under 500 lines of source in `src/` that you can read in one sitting.
+- **Small.** No runtime dependencies, and one core file (`src/core.js`) shared by every browser and the Reddit app.
+
+## Known limitations
+
+- Several tabs looking up the same repository at the same moment can each make the requests; results are the same, only the rate limit is spent faster.
+- Safari before version 18 doesn't tell extensions which windows are private, so results are cached there as in normal windows. Userscript managers that don't report private windows get no cache at all.
+- Reddit app: the check queue's updates are not fully transactional, so two events for the same post at the same instant can merge imperfectly; the next event or the hourly check settles it. Cleanup lists up to 5,000 top-level comments per post, and the hourly task works through 10 posts per run.
+- Reddit app: after GitHub rate-limits one post's lookups, the next post still tries once.
 
 ## Develop
 

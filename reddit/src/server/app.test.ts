@@ -210,7 +210,7 @@ test('replies once; the marker blocks every later attempt; nothing about the rep
     'reply:t3_abc',
   ])
   assert.equal(f.store.get('reply:t3_abc'), '1')
-  assert.equal(f.checks.size, 0) // checked right after sending
+  assert.ok((f.checks.get('t3_abc')?.holdUntil ?? 0) > NOW) // held: checked again until a late reply would show
   assert.equal(await handlePost(post(), f.deps), 'already handled')
   assert.equal(
     await handlePost(post(), f.deps, {manual: true}),
@@ -408,10 +408,11 @@ test('extra replies (should never happen) are reduced to the oldest', async () =
 test('when Reddit cannot confirm, the check stays queued (event redelivery + hourly task), then gives up after 30 days', async () => {
   const f = fake()
   await handlePost(post(), f.deps)
+  f.deps.now = () => NOW + 3 * 3600_000 // past the send hold
   f.posts.set('t3_abc', 'error')
-  await assert.rejects(handleDelete('t3_abc', f.deps))
+  await assert.rejects(handleEdit('t3_abc', f.deps)) // an edit needs the post: unsure, so it stays queued
   assert.ok(f.checks.has('t3_abc'))
-  f.posts.set('t3_abc', 'gone')
+  f.posts.set('t3_abc', post({selftext: 'no links now'}))
   assert.equal(
     await runChecks(f.deps),
     '1 checked, 0 failed, 0 given up, 0 waiting',
@@ -633,4 +634,29 @@ test('scheduled checks keep the first queue date, drop old ones, and run in smal
   })
   assert.match(await runChecks(f.deps), /1 given up/)
   assert.equal(f.checks.has('t3_old'), false)
+})
+
+test('a deletion removes the replies without reading the post (Reddit may not return it)', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  f.posts.set('t3_abc', 'error')
+  assert.equal(await handleDelete('t3_abc', f.deps), 'removed 1 reply')
+  assert.equal(f.live().length, 0)
+})
+
+test('after a rate-limit error no further lookups run for the post', async () => {
+  const looked: string[] = []
+  const f = fake({
+    lookup: async owner => {
+      looked.push(owner)
+      throw Object.assign(new Error('403'), {rateLimited: true})
+    },
+  })
+  const text =
+    'https://github.com/a/r https://github.com/b/r https://github.com/c/r'
+  assert.equal(
+    await handlePost(post({selftext: text}), f.deps),
+    'no repository could be looked up',
+  )
+  assert.deepEqual(looked, ['a'])
 })

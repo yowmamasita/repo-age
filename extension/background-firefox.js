@@ -31,7 +31,8 @@ browser.runtime.onMessage.addListener((msg, sender) => {
 browser.permissions.onRemoved.addListener((removed) => {
   if (!(removed.data_collection || []).includes('authenticationInfo')) return;
   serial(async () => {
-    const keys = Object.keys(await browser.storage.local.get(null)).filter((k) => k === 'token' || k.startsWith('repo-age:'));
+    // The token and everything looked up with it go; the anonymous rate-limit pause stays.
+    const keys = Object.keys(await browser.storage.local.get(null)).filter((k) => k === 'token' || (k.startsWith('repo-age:') && !k.startsWith('repo-age:ratelimit:anon')));
     await browser.storage.local.remove(keys);
   });
 });

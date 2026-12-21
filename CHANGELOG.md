@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 (2026-12-21)
+
+- Firefox: the token comes only from the consent-checking background page; cache writes go through it and are refused for token-based results after consent is withdrawn.
+- Rate-limit pauses: shared by all lookups, never shortened (immutable entries keyed by expiry), kept when the token changes or the cache is cleared.
+- Automatic retries only for 5xx, 429 and network errors; other errors and not-found repositories wait for a token change or the next visit.
+- Idle tabs refresh expired results; hovering the badge refreshes its text.
+- Userscript: windows that may be private write nothing; obsolete cache formats are cleared; a new token takes effect immediately, also from other tabs where the manager reports it.
+- Reddit app (Devvit): Reddit is the only record of what was posted; replies on deleted, removed or edited posts are taken down; post IDs are the only stored data.
+
 ## 1.1.0 (2026-12-21)
 
 - Tooltip shows the average pace since the oldest commit (commits per day or week) and when the numbers were checked.

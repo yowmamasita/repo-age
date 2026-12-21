@@ -32,7 +32,7 @@ The app requests the following domain:
 
 ## Data
 
-The app keeps almost nothing. In this community's app storage it keeps the ID of each post it replied to (30 days, so it never replies twice), for posts whose replies still need checking (after a delete, an edit or a send that timed out) the post ID with when it was queued and last tried (until the check succeeds, at most 30 days), and a daily reply count (2 days). It stores no usernames, no post text, no repository names and no GitHub results: to clean up, it finds its own replies on the post itself. Logs contain only post IDs and outcomes.
+The app keeps almost nothing. In this community's app storage it keeps the ID of each post it replied to (30 days, so it never replies twice), for posts whose replies still need checking (each new reply for two hours, and after a delete or an edit) the post ID with when it was queued and last tried (until the check succeeds, at most 30 days), and a daily reply count (2 days). It stores no usernames, no post text, no repository names and no GitHub results: to clean up, it lists the post's top-level comments and acts only on its own. Logs contain only post IDs and outcomes.
 
 - Privacy policy: https://github.com/yowmamasita/repo-age/blob/main/reddit/PRIVACY.md
 - Terms: https://github.com/yowmamasita/repo-age/blob/main/reddit/TERMS.md

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Repo Age
 // @namespace    https://github.com/yowmamasita/repo-age
-// @version      1.1.0
+// @version      1.2.0
 // @description  Shows how old a GitHub repository is, measured from its oldest commit, next to the repository name.
 // @author       yowmamasita
 // @license      MIT
@@ -27,7 +27,7 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-// Repo Age 1.1.0 — built from src/ by scripts/build.mjs. https://github.com/yowmamasita/repo-age
+// Repo Age 1.2.0 — built from src/ by scripts/build.mjs. https://github.com/yowmamasita/repo-age
 // Repo Age core: works out a GitHub repository's age from its oldest commit
 // and shows it next to the repository name. Shared by the browser extension
 // and the userscript; each wraps it with its own `platform` (storage + token).
@@ -499,10 +499,11 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       } catch (e) {
         if (mine !== gen) return;
         if (e.status === 404) {
-          // Not found (or private without a token): hide, and look again after ten minutes or a token change.
+          // Not found (or private without a token): hide. No automatic retry; it is looked up again on a token
+          // change, or when the repository is opened again after ten minutes.
           state = { hidden: true, expires: Date.now() + ERROR_CACHE_MS };
           const b = doc.getElementById(BADGE_ID); if (b) b.remove();
-          wakeAt(state.expires);
+          clearTimeout(expiryTimer);
           return;
         }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
@@ -567,12 +568,14 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
   const get = async (k) => (gm4 ? gm4.getValue(k) : GM_getValue(k));
   const set = async (k, v) => (gm4 ? gm4.setValue(k, v) : GM_setValue(k, v));
   const del = async (k) => (gm4 && gm4.deleteValue ? gm4.deleteValue(k) : typeof GM_deleteValue === 'function' ? GM_deleteValue(k) : undefined);
+  const canList = !!(gm4 && gm4.listValues) || typeof GM_listValues === 'function';
   const list = async () => (gm4 && gm4.listValues ? gm4.listValues() : typeof GM_listValues === 'function' ? GM_listValues() : []);
   const removeAll = async (keys) => { for (const k of keys) await del(k); };
 
   const platform = isPrivate
     ? { ...inMemory }
-    : { get, set, keys: list, remove: removeAll };
+    // Without value listing, `keys` is left out so the core keeps rate-limit pauses in a single readable entry.
+    : canList ? { get, set, keys: list, remove: removeAll } : { get, set };
   if (isPrivate) {
     // This window writes nothing. Clear cache formats of earlier versions (v1, v2), which nothing prunes any more;
     // current entries and rate-limit pauses belong to normal windows and stay.
@@ -599,7 +602,8 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       await set('repo-age:token', t.trim());
       tokenChanged(); // look the current repository up again with the new token right away
       // dropping cached results from the previous token is best effort
-      try { await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token')); } catch { /* ignore */ }
+      // (rate-limit pauses stay: they hold whatever token is used)
+      try { await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token' && !k.startsWith('repo-age:ratelimit:'))); } catch { /* ignore */ }
     });
   }
   RepoAge.start(platform);

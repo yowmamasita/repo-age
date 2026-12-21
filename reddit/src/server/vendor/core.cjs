@@ -1,4 +1,4 @@
-// Repo Age 1.1.0 — built from src/ by scripts/build.mjs. https://github.com/yowmamasita/repo-age
+// Repo Age 1.2.0 — built from src/ by scripts/build.mjs. https://github.com/yowmamasita/repo-age
 // Repo Age core: works out a GitHub repository's age from its oldest commit
 // and shows it next to the repository name. Shared by the browser extension
 // and the userscript; each wraps it with its own `platform` (storage + token).
@@ -470,10 +470,11 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       } catch (e) {
         if (mine !== gen) return;
         if (e.status === 404) {
-          // Not found (or private without a token): hide, and look again after ten minutes or a token change.
+          // Not found (or private without a token): hide. No automatic retry; it is looked up again on a token
+          // change, or when the repository is opened again after ten minutes.
           state = { hidden: true, expires: Date.now() + ERROR_CACHE_MS };
           const b = doc.getElementById(BADGE_ID); if (b) b.remove();
-          wakeAt(state.expires);
+          clearTimeout(expiryTimer);
           return;
         }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';

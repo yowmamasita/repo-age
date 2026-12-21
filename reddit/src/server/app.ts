@@ -282,7 +282,10 @@ const lower = (r: RepoRef): string => `${r.owner}/${r.repo}`.toLowerCase()
  */
 export async function reconcile(postId: string, deps: Deps): Promise<string> {
   const check = await deps.getCheck(postId)
-  const read = await deps.readPost(postId)
+  // A deletion needs no post read (Reddit may not return deleted posts at all): every reply goes.
+  const read: ReadResult = check?.deleted
+    ? {status: 'gone'}
+    : await deps.readPost(postId)
   if (read.status === 'error') throw new Error('post could not be read')
   const listed = await deps.appComments(postId)
   const mine = [...listed.comments].sort((a, b) => a.createdAt - b.createdAt)
@@ -338,8 +341,10 @@ export async function handlePost(
           ref,
           data: await deps.lookup(ref.owner, ref.repo, budget.signal),
         })
-      } catch {
+      } catch (err) {
         deps.log(`post ${post.id}: a lookup failed`)
+        // GitHub is rate limiting: don't spend more requests on this post.
+        if ((err as {rateLimited?: boolean} | undefined)?.rateLimited) break
       }
     }
   } finally {
@@ -377,16 +382,15 @@ export async function handlePost(
     if (!manual) await deps.unbump(dayKey)
     return 'already handled'
   }
-  // Book the check before sending: from here on, whatever happens, the replies end up matching the post.
-  await deps.queueCheck(post.id)
+  // Book the check before sending, with a hold: from here on, whatever happens (including a send that times
+  // out or a reply that shows up late), the post is checked again until the hold has passed.
+  await deps.queueCheck(post.id, {holdUntil: deps.now() + UNCERTAIN_HOLD_MS})
   let commentId = ''
   try {
     commentId = (
       await deps.comment(post.id, formatComment(keep, new Date(deps.now())))
     ).id
   } catch {
-    // The reply may still appear later: keep the check queued for a while so it is found and kept in line.
-    await deps.queueCheck(post.id, {holdUntil: deps.now() + UNCERTAIN_HOLD_MS})
     deps.log(
       `post ${post.id}: comment failed or timed out (not retried; the check settles it)`,
     )

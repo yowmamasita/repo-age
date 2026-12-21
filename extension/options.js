@@ -6,7 +6,8 @@ const isFirefox = typeof browser !== 'undefined' && !!browser.runtime.getBrowser
 const say = (msg) => { status.textContent = msg; setTimeout(() => { status.textContent = ''; }, 2500); };
 
 async function clearCache() {
-  const keys = Object.keys(await store.get(null)).filter((k) => k.startsWith('repo-age:'));
+  // Cached results only: rate-limit pauses stay until they expire, so clearing can't cause more requests.
+  const keys = Object.keys(await store.get(null)).filter((k) => k.startsWith('repo-age:') && !k.startsWith('repo-age:ratelimit:'));
   await store.remove(keys);
   return keys.length;
 }

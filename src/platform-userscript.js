@@ -19,12 +19,14 @@
   const get = async (k) => (gm4 ? gm4.getValue(k) : GM_getValue(k));
   const set = async (k, v) => (gm4 ? gm4.setValue(k, v) : GM_setValue(k, v));
   const del = async (k) => (gm4 && gm4.deleteValue ? gm4.deleteValue(k) : typeof GM_deleteValue === 'function' ? GM_deleteValue(k) : undefined);
+  const canList = !!(gm4 && gm4.listValues) || typeof GM_listValues === 'function';
   const list = async () => (gm4 && gm4.listValues ? gm4.listValues() : typeof GM_listValues === 'function' ? GM_listValues() : []);
   const removeAll = async (keys) => { for (const k of keys) await del(k); };
 
   const platform = isPrivate
     ? { ...inMemory }
-    : { get, set, keys: list, remove: removeAll };
+    // Without value listing, `keys` is left out so the core keeps rate-limit pauses in a single readable entry.
+    : canList ? { get, set, keys: list, remove: removeAll } : { get, set };
   if (isPrivate) {
     // This window writes nothing. Clear cache formats of earlier versions (v1, v2), which nothing prunes any more;
     // current entries and rate-limit pauses belong to normal windows and stay.
@@ -51,7 +53,8 @@
       await set('repo-age:token', t.trim());
       tokenChanged(); // look the current repository up again with the new token right away
       // dropping cached results from the previous token is best effort
-      try { await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token')); } catch { /* ignore */ }
+      // (rate-limit pauses stay: they hold whatever token is used)
+      try { await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token' && !k.startsWith('repo-age:ratelimit:'))); } catch { /* ignore */ }
     });
   }
   RepoAge.start(platform);
