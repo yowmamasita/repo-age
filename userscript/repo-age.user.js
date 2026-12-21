@@ -182,10 +182,11 @@ const RepoAge = (() => {
         first = head;
       }
     }
+    const validDate = (d) => (d && Number.isFinite(new Date(d).getTime()) ? d : null);
     const result = {
       fullName: info.full_name || `${owner}/${repo}`,
-      createdAt: info.created_at || null,
-      pushedAt: info.pushed_at || null,
+      createdAt: validDate(info.created_at),
+      pushedAt: validDate(info.pushed_at),
       defaultBranch: info.default_branch || null,
       commitCount: count,
       empty: !first && !incomplete,

@@ -276,3 +276,14 @@ test('a commit without usable dates is incomplete instead of throwing', async ()
   assert.equal(d.incomplete, true);
   assert.match(RepoAge.describe(d).text, /on GitHub$/);
 });
+
+test('invalid creation and push dates are dropped instead of throwing', async () => {
+  const f = fakeFetch({
+    [base]: { body: { full_name: 'o/r', created_at: 'not a date', pushed_at: '', default_branch: 'main' } },
+    [`${base}/commits?per_page=1&sha=main`]: { body: [commit('a', '2026-01-01T00:00:00Z')] },
+  });
+  const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f });
+  assert.equal(d.createdAt, null);
+  assert.equal(d.pushedAt, null);
+  assert.doesNotThrow(() => RepoAge.describe(d));
+});
