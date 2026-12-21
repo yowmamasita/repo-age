@@ -9,7 +9,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Setup
 
-Node 20 or newer, nothing else.
+Node 22 or newer, nothing else.
 
 ```bash
 git clone https://github.com/yowmamasita/repo-age

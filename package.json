@@ -6,6 +6,6 @@
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node --test test/ bot/"
+    "test": "node --test \"test/*.test.js\" \"bot/*.test.mjs\""
   }
 }
