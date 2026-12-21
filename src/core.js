@@ -7,7 +7,7 @@ const RepoAge = (() => {
   const CACHE_PREFIX = 'repo-age:v2:';
   const RATE_PREFIX = 'repo-age:ratelimit:';
   const PRUNE_KEY = 'repo-age:pruned';
-  const CACHE_MS = 7 * 24 * 3600 * 1000; // the first commit of a repo practically never changes
+  const CACHE_MS = 24 * 3600 * 1000; // a day: commit count, pace and last push change
   const EMPTY_CACHE_MS = 3600 * 1000;
   const ERROR_CACHE_MS = 10 * 60 * 1000;
   const BADGE_ID = 'repo-age-badge';
@@ -84,16 +84,30 @@ const RepoAge = (() => {
     return !!link && link.split(',').some((part) => part.includes(`rel="${rel}"`));
   }
 
-  async function getJson(url, token, fetchImpl, retryDelays = [1500, 4000, 8000]) {
+  function tokenChangedError() {
+    const e = new Error('the GitHub token changed during the lookup');
+    e.tokenChanged = true;
+    return e;
+  }
+
+  /**
+   * One GitHub API request. `stillValid()` is asked before every attempt (retries included); when it
+   * returns false the token was changed or consent withdrawn, and the request is not sent.
+   */
+  async function getJson(url, token, fetchImpl, retryDelays = [1500, 4000, 8000], stillValid = null) {
     const headers = { Accept: 'application/vnd.github+json' };
     if (token) headers.Authorization = `Bearer ${token}`;
+    const send = async () => {
+      if (stillValid && !(await stillValid())) throw tokenChangedError();
+      return fetchImpl(url, { headers, credentials: 'omit' });
+    };
     // GitHub answers 500 while it computes the cold last page of a huge history
     // (torvalds/linux) and serves it once warm, so retry 5xx with backoff.
-    let res = await fetchImpl(url, { headers, credentials: 'omit' });
+    let res = await send();
     for (const wait of retryDelays) {
       if (res.status < 500) break;
       await new Promise((r) => setTimeout(r, wait));
-      res = await fetchImpl(url, { headers, credentials: 'omit' });
+      res = await send();
     }
     if (!res.ok) {
       const err = new Error(`GitHub API ${res.status}`);
@@ -106,7 +120,10 @@ const RepoAge = (() => {
       // message says "secondary rate limit" (GitHub does not always send Retry-After).
       if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryAfter > 0 || /rate limit/i.test(message)))) {
         err.rateLimited = true;
-        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : reset > 0 ? reset * 1000 : undefined;
+        // Retry-After wins; the reset time only applies when the primary quota is used up. A secondary
+        // limit without Retry-After gets the caller's default pause (at least a minute).
+        const exhausted = res.headers.get('x-ratelimit-remaining') === '0';
+        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : exhausted && reset > 0 ? reset * 1000 : undefined;
       }
       throw err;
     }
@@ -120,9 +137,9 @@ const RepoAge = (() => {
    * pinned to the head SHA from the first page, so a push in between cannot shift it.
    * Three API requests per repository.
    */
-  async function fetchAge(owner, repo, { token, fetchImpl = fetch, retryDelays } = {}) {
+  async function fetchAge(owner, repo, { token, fetchImpl = fetch, retryDelays, stillValid = null, now = Date.now() } = {}) {
     const base = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-    const get = (url) => getJson(url, token, fetchImpl, retryDelays);
+    const get = (url) => getJson(url, token, fetchImpl, retryDelays, stillValid);
     const { body: info } = await get(base);
     const branch = encodeURIComponent(info.default_branch || 'HEAD');
     let first;
@@ -157,6 +174,7 @@ const RepoAge = (() => {
     const validDate = (d) => (d && Number.isFinite(new Date(d).getTime()) ? d : null);
     const result = {
       fullName: info.full_name || `${owner}/${repo}`,
+      fetchedAt: new Date(now).toISOString(),
       createdAt: validDate(info.created_at),
       pushedAt: validDate(info.pushed_at),
       defaultBranch: info.default_branch || null,
@@ -204,10 +222,10 @@ const RepoAge = (() => {
 
   /**
    * Cached lookup. `platform` provides get(key), set(key, value) and token().
-   * Results are cached per token for a week (an hour for empty repositories, ten minutes for
+   * Results are cached per token for a day (an hour for empty repositories, ten minutes for
    * incomplete lookups and 404s). A rate limit pauses all lookups for that token until it resets.
    */
-  async function lookup(owner, repo, platform, { now = Date.now(), fetchImpl } = {}) {
+  async function lookup(owner, repo, platform, { now = Date.now(), fetchImpl, retried = false } = {}) {
     const token = (await platform.token()) || '';
     const tag = tokenTag(token);
     const key = `${CACHE_PREFIX}${tag}:${owner}/${repo}`.toLowerCase();
@@ -220,11 +238,16 @@ const RepoAge = (() => {
     const limited = await safeGet(platform, rateKey);
     if (limited && limited.expires > now) throw cachedError({ ...limited, rateLimited: true });
     try {
-      const data = await fetchAge(owner, repo, { token, fetchImpl: fetchImpl || platform.fetch || fetch });
+      // The token is checked again before every request and before caching, so a token removed or
+      // replaced mid-lookup (or Firefox data consent withdrawn) is never used or cached under the old key.
+      const stillValid = async () => ((await platform.token()) || '') === token;
+      const data = await fetchAge(owner, repo, { token, fetchImpl: fetchImpl || platform.fetch || fetch, stillValid, now });
+      if (!(await stillValid())) throw tokenChangedError();
       const ttl = data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS;
       await safeSet(platform, key, { data, expires: now + ttl });
       return data;
     } catch (e) {
+      if (e.tokenChanged && !retried) return lookup(owner, repo, platform, { now, fetchImpl, retried: true });
       if (e.rateLimited) {
         await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || now + 60000 });
       } else if (e.status === 404) {
@@ -274,6 +297,9 @@ const RepoAge = (() => {
         href: null,
       };
     }
+    if (data.incomplete) {
+      return { text: 'age unavailable', title: 'GitHub could not return the oldest commit or the creation date right now; it is retried on a later visit.', href: null };
+    }
     if (data.empty || !data.firstCommit) {
       return { text: 'no commits yet', title: `${data.fullName} has no commits.`, href: null };
     }
@@ -289,11 +315,14 @@ const RepoAge = (() => {
       if (imported) lines.push('The history is older than the GitHub repository (imported, moved or backdated).');
     }
     if (data.pushedAt) lines.push(`Last push: ${ymd(data.pushedAt)}`);
+    // Count and pace are as of the lookup, not as of now: the result may be up to a day old.
+    const asOf = data.fetchedAt && Number.isFinite(new Date(data.fetchedAt).getTime()) ? new Date(data.fetchedAt) : new Date(now);
     if (data.commitCount) {
       lines.push(`Commits on ${data.defaultBranch || 'default branch'}: ${data.commitCount.toLocaleString('en-US')}`);
-      const rate = commitRate(data.commitCount, fc.date, now);
-      if (rate) lines.push(`Pace since the oldest commit: ${rate}`);
+      const rate = commitRate(data.commitCount, fc.date, asOf);
+      if (rate) lines.push(`Average pace since the oldest commit: ${rate}`);
     }
+    if (data.fetchedAt) lines.push(`Checked ${formatAge(asOf, now) === 'under 1 h' ? 'within the last hour' : `${formatAge(asOf, now)} ago`}.`);
     lines.push('Click to open the oldest commit.');
     return { text: `${formatAge(fc.date, now)} old`, title: lines.join('\n'), href: fc.url, imported };
   }

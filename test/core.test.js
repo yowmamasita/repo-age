@@ -300,5 +300,44 @@ test('commitRate gives a factual pace', () => {
 test('the tooltip shows the pace', async () => {
   const d = { fullName: 'o/r', createdAt: '2026-07-28T11:59:10Z', defaultBranch: 'main', commitCount: 1763,
     firstCommit: { sha: '0d30e3e', date: '2026-07-28T12:10:12Z', message: 'm', url: 'u' } };
-  assert.match(RepoAge.describe(d, new Date('2026-12-21T00:00:00Z')).title, /Pace since the oldest commit: 12 commits\/day/);
+  assert.match(RepoAge.describe(d, new Date('2026-12-21T00:00:00Z')).title, /Average pace since the oldest commit: 12 commits\/day/);
+});
+
+test('pace is measured up to the lookup time, not the viewing time', () => {
+  const d = { fullName: 'o/r', defaultBranch: 'main', commitCount: 200, fetchedAt: '2026-01-21T00:00:00Z',
+    firstCommit: { sha: 'abc1234', date: '2026-01-01T00:00:00Z', message: 'm', url: 'u' } };
+  const t = RepoAge.describe(d, new Date('2026-01-21T20:00:00Z')).title;
+  assert.match(t, /Average pace since the oldest commit: 10 commits\/day/);
+  assert.match(t, /Checked 20 h ago\./);
+});
+
+test('incomplete without a creation date says unavailable, not "no commits"', () => {
+  assert.equal(RepoAge.describe({ fullName: 'o/r', incomplete: true, createdAt: null }).text, 'age unavailable');
+});
+
+test('secondary limit without Retry-After does not use the primary reset time', async () => {
+  const reset = String(Math.floor(Date.now() / 1000) + 5);
+  const f = async () => ({ ok: false, status: 403, headers: { get: (k) => ({ 'x-ratelimit-remaining': '4000', 'x-ratelimit-reset': reset })[k.toLowerCase()] ?? null },
+    json: async () => ({ message: 'You have exceeded a secondary rate limit.' }) });
+  await assert.rejects(RepoAge.fetchAge('o', 'r', { fetchImpl: f }), (e) => e.rateLimited && e.retryAt === undefined);
+  const mem = new Map();
+  const p = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => '' };
+  await assert.rejects(RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 1000 }), (e) => e.rateLimited);
+  assert.equal([...mem.values()][0].expires, 1000 + 60000);
+});
+
+test('a token removed mid-lookup is not used again and nothing is cached under it', async () => {
+  const mem = new Map();
+  let token = 'secret';
+  const seen = [];
+  const p = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => token };
+  const f = async (url, opts) => {
+    seen.push(opts.headers.Authorization || 'none');
+    if (url.endsWith('/repos/o/r')) { token = ''; return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ full_name: 'o/r', default_branch: 'main' }) }; }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => [commit('a', '2026-01-01T00:00:00Z')] };
+  };
+  const d = await RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 0 });
+  assert.equal(d.firstCommit.sha, 'a');
+  assert.deepEqual(seen, ['Bearer secret', 'none', 'none']); // the second request went out without the removed token
+  assert.ok([...mem.keys()].every((k) => !k.includes(RepoAge.tokenTag('secret'))));
 });

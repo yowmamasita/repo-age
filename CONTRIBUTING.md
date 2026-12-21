@@ -9,7 +9,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Setup
 
-Node 22 or newer, nothing else.
+Node 22 or newer, and the `zip` command for `npm run build` (preinstalled on macOS and most Linux distributions).
 
 ```bash
 git clone https://github.com/yowmamasita/repo-age

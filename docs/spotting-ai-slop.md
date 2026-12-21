@@ -1,33 +1,33 @@
 # Spotting AI slop in GitHub repositories
 
-AI coding tools are good. They also made it nearly free to produce a repository that *looks* like years of careful work: a confident README, badges, benchmark tables, hundreds of features, thousands of commits. When nobody has understood, tested or used that code, it is slop, and it costs you time, breaks in production or carries a security hole nobody reviewed.
+AI coding tools are good. They also made it cheap to produce a repository that *looks* like years of careful work: a confident README, badges, benchmark tables, many features, thousands of commits. When nobody has understood, tested or used that code, it is slop, and it can cost you time, break in production or carry a security hole nobody reviewed.
 
-AI-written code is not the problem. Unreviewed, untested and overclaimed code is, whoever or whatever wrote it. This guide lists signals you can check in a few minutes. No single one proves anything; together they tell you how much trust a project has earned.
+AI-written code is not the problem. Unreviewed, untested and overclaimed code is, whoever or whatever wrote it. This guide lists things you can check in a few minutes. Each one has innocent explanations, listed with it. No single signal proves anything about a project or its authors; together they help you decide how much to rely on it, and where to look closer.
 
 ## 1. How old is it?
 
-The question [Repo Age](../README.md) answers on every repository page. Compare the age with the claims:
+The question [Repo Age](../README.md) answers on every repository page: how far back the visible history goes. Compare it with the claims:
 
-- "Battle-tested", "production-ready", "used by thousands" on a project weeks old.
+- "Battle-tested", "production-ready", "used by thousands" on a history a few weeks long. (The project may have lived elsewhere before; the README or the first commits usually say so.)
 - A changelog with many releases, all within a few days.
-- A history much older than the GitHub repository. Often this is innocent (moved from GitLab, open-sourced from an internal repo). Sometimes it is backdated. Look at the first commits: do they look like the start of a real project?
+- A history much older than the GitHub repository. Usually innocent: moved from another host, or open-sourced from an internal repository. Commit dates can also be set by hand, so look at the first commits too.
 
-Young is not bad. Every good project was young once. Young and claiming maturity is the signal.
+Young is not bad. Every good project was young once. A young history next to claims of long use is a reason to check those claims.
 
 ## 2. What does the history look like?
 
 Open the commit list (Repo Age's badge links to the very first commit).
 
-- **Pace.** Repo Age shows the average commits per day. A small team or one person rarely sustains dozens of meaningful commits a day for months. Agents can. That is fine if a human reviewed them; check whether they did.
-- **Shape.** One huge "initial commit" with the whole project, then cosmetic commits, usually means the real history is elsewhere or never existed.
-- **Messages.** Uniform, verbose, generated-sounding messages on every commit; or messages that describe changes the diff doesn't contain.
-- **Reverts and churn.** Features added and removed again in a loop.
+- **Pace.** Repo Age shows the average commits per day. Compare it with the number of people behind the project: the Linux kernel averages about 190 a day with thousands of contributors, while a single account committing dozens of times a day for months is unusual. Agents can do that; it is fine when a person reviewed the work, so look for signs that someone did (review comments, discussion in issues and pull requests).
+- **Shape.** One large first commit holding the whole project, followed only by small edits, means the earlier history isn't public. Common when a project is open-sourced; worth knowing either way.
+- **Messages.** Commit messages that describe changes the diff doesn't contain.
+- **Churn.** The same features added and removed repeatedly.
 
 ## 3. Does the code do what the README says?
 
-- Pick one headline feature and find it in the code. Slop READMEs often describe features that are stubs, `TODO`s or missing.
+- Pick one headline feature and find it in the code. Is it implemented, or a stub or `TODO`?
 - Benchmarks: is there a script that produces those numbers? Can you run it?
-- Examples: do they use APIs that exist in the code (and in the dependencies)? Invented function names and imaginary package versions are a common tell.
+- Examples: do they call functions that exist in the code and package versions that exist in the registry? Invented names are a known failure of generated code.
 
 ## 4. Is it tested, and do the tests run?
 
@@ -38,8 +38,8 @@ Open the commit list (Repo Age's badge links to the very first commit).
 
 - Issues: are they answered by someone who understands the code, or by a bot, or closed without reply?
 - Pull requests from other people: reviewed and merged, or ignored?
-- Contributors: one account with thousands of commits in weeks, plus no outside contributions, is typical of generated projects.
-- Stars are cheap to buy. Stars rising much faster than issues, forks and real usage is a warning, not a credential.
+- Contributors: a single account and no outside contributions is normal for a new or personal project; it just means nobody else has reviewed the code yet.
+- Stars measure attention, not quality, and they can be bought. Many stars with few issues, forks or dependents tells you little either way.
 
 ## 6. Dependencies and security
 
@@ -48,9 +48,9 @@ Open the commit list (Repo Age's badge links to the very first commit).
 - Secrets, tokens or personal paths committed by accident.
 - A `SECURITY.md` and a way to report problems privately.
 
-## 7. Is the author honest about how it was made?
+## 7. Does the project say how it was made and checked?
 
-A project that says "built with AI, here is how we tested and reviewed it" has thought about the question. A project that hides it, or a README full of claims no one could have verified in the time the repository has existed, has not.
+Some projects state how they were built and tested, AI tools included. That makes the claims easier to check. Absence of such a note proves nothing; claims that couldn't have been verified in the time the history covers are worth asking about.
 
 ---
 
