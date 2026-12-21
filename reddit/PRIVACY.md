@@ -11,11 +11,11 @@ The Repo Age Reddit app has no server of its own. It stores no Reddit usernames,
 **What it stores**, in Reddit's app storage for that community:
 
 - the ID of each post it replied to, for 30 days, so it never replies twice
-- the ID of a post whose replies must be checked after a delete or edit, until the check succeeds (an hourly task retries it for up to 30 days)
+- for a post whose replies must be checked (after a delete, an edit or a send that timed out): its ID, when it was queued and when it was last tried, until the check succeeds (an hourly task retries it for up to 30 days)
 - a daily reply count, for 2 days
 
 Logs contain post IDs and outcomes only.
 
-**Deletion.** When a post is deleted, the app deletes its reply. When a post is edited so it no longer links a repository the reply describes, the app deletes the reply. If Reddit can't confirm the deletion within 30 days, the app stops trying; moderators can always remove the reply on Reddit. Everything stored expires within the times above, and uninstalling the app removes its storage for that community.
+**Deletion.** When a post is deleted or removed, the app deletes its reply. When a post is edited so it no longer links a repository the reply describes, the app deletes the reply. If Reddit can't confirm the deletion within 30 days, the app stops trying; moderators can always remove the reply on Reddit. Everything stored expires within the times above, and uninstalling the app removes its storage for that community.
 
 Contact: https://github.com/yowmamasita/repo-age/issues
