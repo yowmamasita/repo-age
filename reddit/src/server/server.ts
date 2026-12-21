@@ -83,12 +83,12 @@ async function fromReddit(id: string): Promise<Post | undefined> {
     const own = `https://www.reddit.com${p.permalink}`
     return {
       id: p.id,
-      // A text post's url is its own permalink; link posts, crossposts and galleries point elsewhere.
+      // A text post's url is its own permalink; link posts, crossposts and galleries (/gallery/<id>) point
+      // elsewhere. (post.gallery is not usable here: it had one entry on a plain text post.)
       isSelf:
         p.url.replace(/\/?$/, '/') === own.replace(/\/?$/, '/') &&
         !p.pollData &&
-        !p.crosspostParentId &&
-        !p.gallery.length,
+        !p.crosspostParentId,
       selftext: p.body ?? '',
       createdAt: p.createdAt.getTime(),
       authorName: p.authorName,
@@ -137,9 +137,12 @@ async function onPostCreate(
 ): Promise<TriggerResponse> {
   const p = req.post
   if (!p) return {}
-  return safely(`post ${p.id}`, async () =>
-    handlePost(fromEvent(p, req.author?.name), await deps()),
-  )
+  // Event payloads don't carry every post field reliably (isSelf was missing in a real PostCreate), so the
+  // post is read from Reddit itself, the same way the mod menu and the pre-send re-check read it.
+  return safely(`post ${p.id}`, async () => {
+    const post = await fromReddit(p.id)
+    return post ? handlePost(post, await deps()) : 'post not found'
+  })
 }
 
 async function onPostUpdate(
@@ -147,9 +150,13 @@ async function onPostUpdate(
 ): Promise<TriggerResponse> {
   const p = req.post
   if (!p) return {}
-  return retried(`edit ${p.id}`, async () =>
-    handleEdit(fromEvent(p, req.author?.name), await deps()),
-  )
+  return retried(`edit ${p.id}`, async () => {
+    const post = await fromReddit(p.id)
+    return handleEdit(
+      post ?? {...fromEvent(p), selftext: p.selftext ?? ''},
+      await deps(),
+    )
+  })
 }
 
 async function onPostDelete(
