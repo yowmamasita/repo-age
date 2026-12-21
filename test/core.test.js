@@ -370,3 +370,23 @@ test('two rate limits at once: the longer pause survives', async () => {
   const pause = mem.get('repo-age:ratelimit:anon');
   assert.ok(pause.expires >= t0 + 899000, `pause ${pause.expires - t0} ms`);
 });
+
+test('with key listing, pause entries are immutable: a late shorter pause never hides a longer one', async () => {
+  const p = memPlatform();
+  const t0 = Date.now();
+  const limited = (seconds, delay) => async () => {
+    await new Promise((r) => setTimeout(r, delay));
+    return { ok: false, status: 403, headers: { get: (k) => ({ 'retry-after': String(seconds), 'x-ratelimit-remaining': '10' })[k.toLowerCase()] ?? null }, json: async () => ({ message: 'secondary rate limit' }) };
+  };
+  await Promise.allSettled([
+    RepoAge.lookup('o', 'a', p, { fetchImpl: limited(900, 0), now: t0 }),
+    RepoAge.lookup('o', 'b', p, { fetchImpl: limited(60, 50), now: t0 }), // arrives later, shorter
+  ]);
+  const pauses = [...p.mem.entries()].filter(([k]) => k.startsWith('repo-age:ratelimit:anon:')).map(([, v]) => v.expires);
+  assert.ok(Math.max(...pauses) >= t0 + 899000);
+  // a new lookup sees the longest pause
+  await assert.rejects(RepoAge.lookup('o', 'c', p, { fetchImpl: async () => { throw new Error('must not fetch'); }, now: t0 + 120000 }), (e) => e.rateLimited);
+  // pruning removes only expired pause entries
+  await RepoAge.prune(p, t0 + 10 * 60000);
+  assert.equal([...p.mem.keys()].filter((k) => k.startsWith('repo-age:ratelimit:anon:')).length, 1);
+});

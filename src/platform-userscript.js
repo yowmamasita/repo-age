@@ -49,9 +49,9 @@
       const t = prompt(`Paste a GitHub token (no scopes needed). It raises the API limit from 60 to 5,000 requests an hour and is sent only to api.github.com.${has ? '\n\nA token is saved. Leave this empty to remove it.' : ''}`, '');
       if (t === null) return;
       await set('repo-age:token', t.trim());
-      // drop cached results from the previous token, then look the current repository up again
-      await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token'));
-      tokenChanged();
+      tokenChanged(); // look the current repository up again with the new token right away
+      // dropping cached results from the previous token is best effort
+      try { await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token')); } catch { /* ignore */ }
     });
   }
   RepoAge.start(platform);

@@ -269,13 +269,38 @@ const RepoAge = (() => {
       if (hit.error) throw cachedError(hit);
       return hit.data;
     }
-    const limited = await safeGet(platform, rateKey);
+    // Rate-limit pauses are immutable entries keyed by their expiry (where the platform can list keys), so two
+    // tabs writing at once can't overwrite each other and pruning only ever removes expired ones. The longest
+    // live pause wins.
+    const readPause = async () => {
+      if (!platform.keys) return safeGet(platform, rateKey);
+      let best;
+      let keys = [];
+      try { keys = await platform.keys(); } catch { /* treat as none */ }
+      for (const k of keys) {
+        if (!k.startsWith(`${rateKey}:`)) continue;
+        const v = await safeGet(platform, k);
+        if (v && (!best || v.expires > best.expires)) best = v;
+      }
+      return best;
+    };
+    const writePause = async (entry) => {
+      if (platform.keys) return safeSet(platform, `${rateKey}:${entry.expires}`, entry);
+      // One entry (memory-only platforms, a single page): write, read back, rewrite if a shorter one won.
+      for (let i = 0; i < 3; i++) {
+        const stored = await safeGet(platform, rateKey);
+        if (stored && stored.expires >= entry.expires) return undefined;
+        await safeSet(platform, rateKey, entry);
+      }
+      return undefined;
+    };
+    const limited = await readPause();
     if (limited && limited.expires > now) throw cachedError({ ...limited, rateLimited: true });
     try {
       // The token is checked again before every request and before caching, so a token removed or
       // replaced mid-lookup (or Firefox data consent withdrawn) is never used or cached under the old key.
       const stillValid = async () => {
-        const pause = await safeGet(platform, rateKey);
+        const pause = await readPause();
         if (pause && pause.expires > clock()) throw cachedError({ ...pause, rateLimited: true });
         return ((await platform.token()) || '') === token;
       };
@@ -289,16 +314,10 @@ const RepoAge = (() => {
       // Errors are only remembered under the token they were produced with.
       const valid = !e.tokenChanged && !e.cached && ((await platform.token()) || '') === token;
       if (valid && e.rateLimited) {
-        // Keep the later of an existing pause and this one, so parallel lookups never shorten it.
-        const existing = await safeGet(platform, rateKey);
+        // Never shorten an existing pause (on platforms without key listing there is only one entry).
+        const existing = await readPause();
         const expires = Math.max(e.retryAt || clock() + 60000, existing && existing.expires > clock() ? existing.expires : 0);
-        // Storage has no compare-and-set: write, read back, and write again if another tab stored a shorter
-        // pause in between, so the longest pause wins.
-        for (let i = 0; i < 3; i++) {
-          await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: expires, expires });
-          const stored = await safeGet(platform, rateKey);
-          if (!stored || stored.expires >= expires) break;
-        }
+        await writePause({ error: e.message, status: e.status, retryAt: expires, expires });
       } else if (valid && e.status === 404) {
         await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
@@ -490,9 +509,9 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
         next = e.rateLimited
           ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim(),
               expires: Math.max(e.retryAt || 0, Date.now() + 60000) }
-          : [401, 403, 451].includes(e.status)
-            // Permanent until something changes (a bad token, no access): no automatic retries; a token change
-            // or navigating to the repository again tries again.
+          : e.status && e.status < 500 && e.status !== 429
+            // A 4xx answer won't change by itself (bad token, no access, bad request): no automatic retries;
+            // a token change or navigating to the repository again tries again. 5xx and network errors retry.
             ? { text: 'age: unavailable', title: `GitHub refused the lookup (${e.message}). Check the GitHub token in the Repo Age options.` }
             : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
       }
@@ -578,9 +597,9 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       const t = prompt(`Paste a GitHub token (no scopes needed). It raises the API limit from 60 to 5,000 requests an hour and is sent only to api.github.com.${has ? '\n\nA token is saved. Leave this empty to remove it.' : ''}`, '');
       if (t === null) return;
       await set('repo-age:token', t.trim());
-      // drop cached results from the previous token, then look the current repository up again
-      await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token'));
-      tokenChanged();
+      tokenChanged(); // look the current repository up again with the new token right away
+      // dropping cached results from the previous token is best effort
+      try { await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token')); } catch { /* ignore */ }
     });
   }
   RepoAge.start(platform);
