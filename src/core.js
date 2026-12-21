@@ -209,7 +209,20 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
 #${BADGE_ID}:hover{color:var(--fgColor-accent,#0969da);border-color:var(--fgColor-accent,#0969da);text-decoration:none}
 #${BADGE_ID} svg{fill:currentColor}`;
 
-  const ICON = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16"><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm7-3.25v2.992l2.028.812a.75.75 0 0 1-.557 1.392l-2.5-1A.751.751 0 0 1 7 8.25v-3.5a.75.75 0 0 1 1.5 0Z"></path></svg>';
+  const ICON_PATH = 'M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm7-3.25v2.992l2.028.812a.75.75 0 0 1-.557 1.392l-2.5-1A.751.751 0 0 1 7 8.25v-3.5a.75.75 0 0 1 1.5 0Z';
+
+  function icon(doc) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(ns, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    const path = doc.createElementNS(ns, 'path');
+    path.setAttribute('d', ICON_PATH);
+    svg.appendChild(path);
+    return svg;
+  }
 
   /**
    * Where the badge goes: after the "Public"/"Private" label on the Code tab, else after the
@@ -242,8 +255,7 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       badge.target = '_self';
     }
     badge.dataset.repo = repoKey;
-    badge.innerHTML = ICON;
-    badge.appendChild(doc.createTextNode(state.text));
+    badge.replaceChildren(icon(doc), doc.createTextNode(state.text));
     badge.title = state.title || '';
     if (state.href) badge.href = state.href; else badge.removeAttribute('href');
     const anchor = anchorFor(doc, repoPath);

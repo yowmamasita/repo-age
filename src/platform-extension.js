@@ -1,11 +1,11 @@
-// Browser extension platform: chrome.storage.local for the cache and the optional token.
+// Browser extension platform: storage.local (promise API: Chrome MV3, Firefox, Safari) for the cache and token.
 (() => {
-  const api = typeof browser !== 'undefined' ? browser : chrome;
+  const api = globalThis.browser ?? globalThis.chrome;
   const store = api.storage.local;
   const platform = {
-    get: (key) => new Promise((resolve) => store.get(key, (v) => resolve(v ? v[key] : undefined))),
-    set: (key, value) => new Promise((resolve) => store.set({ [key]: value }, () => resolve())),
-    token: () => new Promise((resolve) => store.get('token', (v) => resolve((v && v.token) || ''))),
+    get: async (key) => (await store.get(key))[key],
+    set: (key, value) => store.set({ [key]: value }),
+    token: async () => (await store.get('token')).token || '',
   };
   RepoAge.start(platform);
 })();
