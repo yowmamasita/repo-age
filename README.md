@@ -16,12 +16,12 @@ Some limits: commit dates are set by whoever made the commit and can be backdate
 
 ## Install
 
-| Browser | Link |
-|---|---|
-| Firefox | [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/repo-age/) |
-| Chrome, Edge, Brave | [Chrome Web Store](https://chromewebstore.google.com/search/Repo%20Age) |
-| Safari (macOS) | Mac App Store (in review) |
-| Userscript (Tampermonkey, Violentmonkey, Userscripts) | [Greasy Fork](https://greasyfork.org/scripts?q=Repo+Age) · [raw](https://raw.githubusercontent.com/yowmamasita/repo-age/main/userscript/repo-age.user.js) |
+| Browser | Where | Status |
+|---|---|---|
+| Userscript (Tampermonkey, Violentmonkey, Greasemonkey, Userscripts) | [Greasy Fork](https://greasyfork.org/scripts/612114-repo-age) · [raw](https://raw.githubusercontent.com/yowmamasita/repo-age/main/userscript/repo-age.user.js) | live |
+| Firefox | [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/repo-age/) | in Mozilla review |
+| Safari (macOS) | [Mac App Store](https://apps.apple.com/app/id6850031342) | in App Review |
+| Chrome, Edge, Brave | Chrome Web Store | coming soon; meanwhile load `extension/` unpacked |
 
 ## How it works
 

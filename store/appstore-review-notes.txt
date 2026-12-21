@@ -1,0 +1,8 @@
+Repo Age is a Safari web extension. The app itself only explains how to turn the extension on.
+
+To test:
+1. Open Repo Age once, then enable "Repo Age Extension" in Safari > Settings > Extensions and allow it on github.com (Always Allow on Every Website, or on github.com).
+2. Open https://github.com/torvalds/linux or https://github.com/octocat/Hello-World in Safari.
+3. Next to the repository name a small badge appears, for example "15 y 10 mo old". Hover it for details; click it to open the oldest commit.
+
+No account is needed. The extension calls only the public GitHub API (api.github.com) for the repository being viewed. Source code: https://github.com/yowmamasita/repo-age

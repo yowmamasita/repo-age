@@ -1,0 +1,10 @@
+{
+  "name": "Repo Age",
+  "subtitle": "How old is that repository?",
+  "privacyPolicyUrl": "https://github.com/yowmamasita/repo-age/blob/main/PRIVACY.md",
+  "supportUrl": "https://github.com/yowmamasita/repo-age/issues",
+  "marketingUrl": "https://github.com/yowmamasita/repo-age",
+  "keywords": "github,repository,repo,age,commit,history,git,developer,open source,safari extension",
+  "promotionalText": "See the real age of any GitHub repository, measured from its oldest commit, right next to the repository name.",
+  "description": "Repo Age is a Safari extension that shows how old a GitHub repository is, measured from its oldest commit. A small badge appears next to the repository name; hover it for details and click it to open that first commit.\n\nThe details show:\n• the oldest commit on the default branch, with its date, hash and message\n• when the repository was created on GitHub, with a note when the history is older (imported, moved or backdated)\n• the last push and the number of commits\n\nWhy it helps: a repository created last week can carry ten years of history, and a mature looking project can be a week-old fork. The first commit tells you which.\n\nIt works on the Code tab and on every other page of a repository (issues, pull requests, files, commits), including GitHub's in-page navigation.\n\nHow to use: open Repo Age once, then turn it on in Safari › Settings › Extensions and allow it on github.com.\n\nRepo Age asks the GitHub API about the repository you are viewing and caches the answer on your Mac for a week. Without a token GitHub allows about 20 repositories an hour; you can add a GitHub token with no scopes in the extension's settings to raise that. There is no tracking, no analytics and no server. Open source under the MIT license."
+}
