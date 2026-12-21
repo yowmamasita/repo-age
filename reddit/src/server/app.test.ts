@@ -545,7 +545,6 @@ test('a send that times out and appears only later is still caught while the hol
   let late: (() => Promise<void>) | undefined
   f.deps.comment = async (postId, text) => {
     late = async () => {
-      ;(await f.deps.comment) === undefined ? undefined : undefined
       f.comments.push({id: 't1_late', postId, body: text, createdAt: NOW + 5})
     }
     throw new Error('timeout')
