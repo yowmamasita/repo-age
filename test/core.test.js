@@ -249,3 +249,30 @@ test('prune removes expired entries once a day and keeps the token', async () =>
   p.mem.set(`${RepoAge.CACHE_PREFIX}anon:e/f`, { expires: 1 });
   assert.equal(await RepoAge.prune(p, 200), 0); // already pruned today
 });
+
+test('secondary rate limit 403 without Retry-After is detected from the message', async () => {
+  const f = async () => ({ ok: false, status: 403, headers: { get: () => null }, json: async () => ({ message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' }) });
+  await assert.rejects(RepoAge.fetchAge('o', 'r', { fetchImpl: f }), (e) => e.rateLimited === true);
+});
+
+test('a 409 on the last page is incomplete, not empty', async () => {
+  const f = fakeFetch({
+    [base]: { body: { full_name: 'o/r', created_at: '2020-01-01T00:00:00Z', default_branch: 'main' } },
+    [`${base}/commits?per_page=1&sha=main`]: { body: [commit('h', '2026-12-20T00:00:00Z')], headers: { Link: '<x?page=9>; rel="last"' } },
+    [`${base}/commits?per_page=1&sha=h&page=9`]: { status: 409, body: {} },
+  });
+  const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f });
+  assert.equal(d.incomplete, true);
+  assert.equal(d.empty, false);
+});
+
+test('a commit without usable dates is incomplete instead of throwing', async () => {
+  const f = fakeFetch({
+    [base]: { body: { full_name: 'o/r', created_at: '2020-01-01T00:00:00Z', default_branch: 'main' } },
+    [`${base}/commits?per_page=1&sha=main`]: { body: [{ sha: 'x', commit: { message: 'm', author: {}, committer: { date: 'garbage' } } }] },
+  });
+  const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f });
+  assert.equal(d.firstCommit, null);
+  assert.equal(d.incomplete, true);
+  assert.match(RepoAge.describe(d).text, /on GitHub$/);
+});

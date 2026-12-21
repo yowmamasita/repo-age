@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Repo Age
 // @namespace    https://github.com/yowmamasita/repo-age
-// @version      1.0.0
+// @version      1.0.1
 // @description  Shows how old a GitHub repository is, measured from its oldest commit, next to the repository name.
 // @author       yowmamasita
 // @license      MIT
@@ -25,7 +25,7 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-// Repo Age 1.0.0 — built from src/ by scripts/build.mjs. https://github.com/yowmamasita/repo-age
+// Repo Age 1.0.1 — built from src/ by scripts/build.mjs. https://github.com/yowmamasita/repo-age
 // Repo Age core: works out a GitHub repository's age from its oldest commit
 // and shows it next to the repository name. Shared by the browser extension
 // and the userscript; each wraps it with its own `platform` (storage + token).
@@ -128,8 +128,11 @@ const RepoAge = (() => {
       err.status = res.status;
       const retryAfter = Number(res.headers.get('retry-after')) || 0;
       const reset = Number(res.headers.get('x-ratelimit-reset')) || 0;
-      // Primary limit: 403/429 with remaining 0. Secondary limit: 403/429 with Retry-After.
-      if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryAfter > 0))) {
+      let message = '';
+      if (res.status === 403) { try { message = String((await res.json()).message || ''); } catch { /* not JSON */ } }
+      // Primary limit: 403/429 with remaining 0. Secondary limit: 403/429 with Retry-After, or a 403 whose
+      // message says "secondary rate limit" (GitHub does not always send Retry-After).
+      if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryAfter > 0 || /rate limit/i.test(message)))) {
         err.rateLimited = true;
         err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : reset > 0 ? reset * 1000 : undefined;
       }
@@ -153,15 +156,24 @@ const RepoAge = (() => {
     let first;
     let count = null;
     let incomplete = false; // the oldest commit could not be determined; fall back to the creation date
+    let page1 = null;
     try {
-      const page1 = await get(`${base}/commits?per_page=1&sha=${branch}`);
-      const head = page1.body[0];
+      page1 = await get(`${base}/commits?per_page=1&sha=${branch}`);
+    } catch (e) {
+      if (e.status >= 500) incomplete = true;
+      else if (e.status !== 409) throw e; // 409 on the first page = repository is empty
+    }
+    const head = page1 && page1.body[0];
+    if (head) {
       const last = lastPage(page1.link);
-      if (!head) {
-        // no commits on the branch
-      } else if (last && last > 1) {
+      if (last && last > 1) {
         count = last;
-        first = (await get(`${base}/commits?per_page=1&sha=${encodeURIComponent(head.sha)}&page=${last}`)).body[0];
+        try {
+          first = (await get(`${base}/commits?per_page=1&sha=${encodeURIComponent(head.sha)}&page=${last}`)).body[0];
+        } catch (e) {
+          if (e.status >= 500 || e.status === 409 || e.status === 404) first = null; // history changed or timed out
+          else throw e;
+        }
         if (!first) incomplete = true;
       } else if (hasRel(page1.link, 'next')) {
         incomplete = true; // more pages but no rel="last": the count is unknown
@@ -169,9 +181,6 @@ const RepoAge = (() => {
         count = 1;
         first = head;
       }
-    } catch (e) {
-      if (e.status >= 500) incomplete = true;
-      else if (e.status !== 409) throw e; // 409 = repository is empty
     }
     const result = {
       fullName: info.full_name || `${owner}/${repo}`,
@@ -183,10 +192,11 @@ const RepoAge = (() => {
       incomplete,
       firstCommit: null,
     };
+    const authored = first?.commit?.author?.date;
+    const committed = first?.commit?.committer?.date;
+    const dates = [authored, committed].filter(Boolean).map((d) => new Date(d).getTime()).filter((t) => Number.isFinite(t));
+    if (first && !dates.length) { first = null; result.incomplete = true; result.empty = false; } // no usable date
     if (first) {
-      const authored = first.commit?.author?.date;
-      const committed = first.commit?.committer?.date;
-      const dates = [authored, committed].filter(Boolean).map((d) => new Date(d).getTime());
       result.firstCommit = {
         sha: first.sha,
         date: new Date(Math.min(...dates)).toISOString(),
