@@ -22,6 +22,8 @@
 // @grant        GM_deleteValue
 // @grant        GM_listValues
 // @grant        GM_registerMenuCommand
+// @grant        GM.addValueChangeListener
+// @grant        GM_addValueChangeListener
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -290,7 +292,13 @@ const RepoAge = (() => {
         // Keep the later of an existing pause and this one, so parallel lookups never shorten it.
         const existing = await safeGet(platform, rateKey);
         const expires = Math.max(e.retryAt || clock() + 60000, existing && existing.expires > clock() ? existing.expires : 0);
-        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: expires, expires });
+        // Storage has no compare-and-set: write, read back, and write again if another tab stored a shorter
+        // pause in between, so the longest pause wins.
+        for (let i = 0; i < 3; i++) {
+          await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: expires, expires });
+          const stored = await safeGet(platform, rateKey);
+          if (!stored || stored.expires >= expires) break;
+        }
       } else if (valid && e.status === 404) {
         await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
@@ -475,20 +483,29 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
           // Not found (or private without a token): hide, and look again after ten minutes or a token change.
           state = { hidden: true, expires: Date.now() + ERROR_CACHE_MS };
           const b = doc.getElementById(BADGE_ID); if (b) b.remove();
+          wakeAt(state.expires);
           return;
         }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
         next = e.rateLimited
           ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim(),
               expires: Math.max(e.retryAt || 0, Date.now() + 60000) }
-          : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
+          : [401, 403, 451].includes(e.status)
+            // Permanent until something changes (a bad token, no access): no automatic retries; a token change
+            // or navigating to the repository again tries again.
+            ? { text: 'age: unavailable', title: `GitHub refused the lookup (${e.message}). Check the GitHub token in the Repo Age options.` }
+            : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
       }
       if (mine !== gen) return;
       state = next;
       render(doc, key, state, repoPath);
-      // An idle tab gets no DOM events: wake up when the result expires so it is looked up again.
+      wakeAt(state.expires);
+    }
+
+    // An idle tab gets no DOM events: wake up when the shown result expires so it is looked up again.
+    function wakeAt(expires) {
       clearTimeout(expiryTimer);
-      if (state.expires) expiryTimer = setTimeout(schedule, Math.max(1000, state.expires - Date.now() + 1000));
+      if (expires) expiryTimer = setTimeout(schedule, Math.max(1000, expires - Date.now() + 1000));
     }
 
     // Debounce DOM churn, but never wait more than a second while the page keeps mutating.
@@ -538,9 +555,16 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     ? { ...inMemory }
     : { get, set, keys: list, remove: removeAll };
   if (isPrivate) {
-    // This window writes nothing. Clear results an earlier version stored, keeping only the token.
-    list().then((keys) => removeAll(keys.filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token'))).catch(() => {});
+    // This window writes nothing. Clear cache formats of earlier versions (v1, v2), which nothing prunes any more;
+    // current entries and rate-limit pauses belong to normal windows and stay.
+    list().then((keys) => removeAll(keys.filter((k) => /^repo-age:v[12]:/.test(k) || k === 'repo-age:pruned'))).catch(() => {});
   }
+  // Token changes: from this tab's menu, and from other tabs where the manager reports value changes.
+  const tokenListeners = [];
+  platform.onTokenChange = (cb) => { tokenListeners.push(cb); };
+  const tokenChanged = () => { for (const cb of tokenListeners) cb(); };
+  const watch = gm4 && gm4.addValueChangeListener ? gm4.addValueChangeListener.bind(gm4) : typeof GM_addValueChangeListener === 'function' ? GM_addValueChangeListener : null;
+  if (watch) { try { watch('repo-age:token', (_k, _old, _new, remote) => { if (remote) tokenChanged(); }); } catch { /* not supported */ } }
   platform.token = async () => (await get('repo-age:token')) || '';
 
   // The token menu works in every window: saving a token is the user's own action and records no browsing.
@@ -554,8 +578,9 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       const t = prompt(`Paste a GitHub token (no scopes needed). It raises the API limit from 60 to 5,000 requests an hour and is sent only to api.github.com.${has ? '\n\nA token is saved. Leave this empty to remove it.' : ''}`, '');
       if (t === null) return;
       await set('repo-age:token', t.trim());
-      // drop cached results from the previous token
+      // drop cached results from the previous token, then look the current repository up again
       await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token'));
+      tokenChanged();
     });
   }
   RepoAge.start(platform);

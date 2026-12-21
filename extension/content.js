@@ -263,7 +263,13 @@ const RepoAge = (() => {
         // Keep the later of an existing pause and this one, so parallel lookups never shorten it.
         const existing = await safeGet(platform, rateKey);
         const expires = Math.max(e.retryAt || clock() + 60000, existing && existing.expires > clock() ? existing.expires : 0);
-        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: expires, expires });
+        // Storage has no compare-and-set: write, read back, and write again if another tab stored a shorter
+        // pause in between, so the longest pause wins.
+        for (let i = 0; i < 3; i++) {
+          await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: expires, expires });
+          const stored = await safeGet(platform, rateKey);
+          if (!stored || stored.expires >= expires) break;
+        }
       } else if (valid && e.status === 404) {
         await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
@@ -448,20 +454,29 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
           // Not found (or private without a token): hide, and look again after ten minutes or a token change.
           state = { hidden: true, expires: Date.now() + ERROR_CACHE_MS };
           const b = doc.getElementById(BADGE_ID); if (b) b.remove();
+          wakeAt(state.expires);
           return;
         }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
         next = e.rateLimited
           ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim(),
               expires: Math.max(e.retryAt || 0, Date.now() + 60000) }
-          : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
+          : [401, 403, 451].includes(e.status)
+            // Permanent until something changes (a bad token, no access): no automatic retries; a token change
+            // or navigating to the repository again tries again.
+            ? { text: 'age: unavailable', title: `GitHub refused the lookup (${e.message}). Check the GitHub token in the Repo Age options.` }
+            : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
       }
       if (mine !== gen) return;
       state = next;
       render(doc, key, state, repoPath);
-      // An idle tab gets no DOM events: wake up when the result expires so it is looked up again.
+      wakeAt(state.expires);
+    }
+
+    // An idle tab gets no DOM events: wake up when the shown result expires so it is looked up again.
+    function wakeAt(expires) {
       clearTimeout(expiryTimer);
-      if (state.expires) expiryTimer = setTimeout(schedule, Math.max(1000, state.expires - Date.now() + 1000));
+      if (expires) expiryTimer = setTimeout(schedule, Math.max(1000, expires - Date.now() + 1000));
     }
 
     // Debounce DOM churn, but never wait more than a second while the page keeps mutating.

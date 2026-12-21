@@ -16,6 +16,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg.type === 'repo-age:set' && typeof msg.key === 'string' && msg.key.startsWith('repo-age:')) {
     return serial(async () => {
       if (usesToken(msg.key) && !(await granted())) return { saved: false };
+      if (msg.key.startsWith('repo-age:ratelimit:')) {
+        // Pauses from several tabs: the longest one wins (writes here run one at a time).
+        const old = (await browser.storage.local.get(msg.key))[msg.key];
+        if (old && msg.value && old.expires > msg.value.expires) return { saved: false };
+      }
       await browser.storage.local.set({ [msg.key]: msg.value });
       return { saved: true };
     });

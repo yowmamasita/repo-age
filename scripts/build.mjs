@@ -51,6 +51,8 @@ const header = `// ==UserScript==
 // @grant        GM_deleteValue
 // @grant        GM_listValues
 // @grant        GM_registerMenuCommand
+// @grant        GM.addValueChangeListener
+// @grant        GM_addValueChangeListener
 // @run-at       document-idle
 // ==/UserScript==
 `;
