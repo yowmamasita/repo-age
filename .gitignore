@@ -1,0 +1,6 @@
+dist/
+node_modules/
+safari/build/
+*.xcuserstate
+xcuserdata/
+.DS_Store

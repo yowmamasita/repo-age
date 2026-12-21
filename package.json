@@ -1,0 +1,11 @@
+{
+  "name": "repo-age",
+  "version": "1.0.0",
+  "description": "Shows how old a GitHub repository is, measured from its oldest commit.",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/"
+  }
+}
