@@ -6,9 +6,9 @@ Why: AI tools made it easy to publish a repository that looks mature in a day. A
 
 ## What it does
 
-- After Reddit has accepted a new **text post** (its safety checks done), the app looks for links to up to three GitHub repositories in the body (link destinations and bare URLs whose host is github.com, not text inside code) and replies once with a small table: oldest commit date, age, date the repository was created on GitHub, commit count. The reply contains no links except to those repositories.
-- It ignores link posts, crossposts, galleries, polls, removed, locked or archived posts, and posts older than 29 days. It checks the post again right before replying and never replies twice to the same post.
-- If the post is deleted, the app deletes its reply. If the post is edited so it no longer links the repositories in the reply, the app deletes the reply.
+- After Reddit has accepted a new **text post** (its safety checks done), the app looks for links to up to three GitHub repositories in the body (link destinations and bare URLs whose host is github.com, not link labels or text inside code) and replies once with a small table: oldest commit date, age, date the repository was created on GitHub, commit count. The reply contains no links except to those repositories.
+- It ignores link posts, crossposts, galleries, polls, removed, locked or archived posts, and posts older than 29 days. It reads the post again right before replying (and only describes repositories it still links) and never replies twice to the same post.
+- If the post is deleted, the app deletes its reply, also long after posting. If the post is edited within 30 days so it no longer links every repository in the reply, the app deletes the reply.
 - Moderators can reply on demand from a post's mod menu: **Repo Age: reply with repository ages**. This also works when automatic replies are off or the daily limit is reached.
 
 ## Install and set up
@@ -16,10 +16,10 @@ Why: AI tools made it easy to publish a repository that looks mature in a day. A
 1. Install Repo Age from the Reddit App Directory on your community (you need full moderator permissions).
 2. Open the app's settings for your community:
 
-| Setting | Default | |
-|---|---|---|
-| Reply automatically to new text posts that link GitHub repositories | on | Off: only the mod-menu action replies. |
-| Most automatic replies per day | 10 | 1 to 50. Mod-menu replies don't count. |
+| Setting                                                             | Default |                                        |
+| ------------------------------------------------------------------- | ------- | -------------------------------------- |
+| Reply automatically to new text posts that link GitHub repositories | on      | Off: only the mod-menu action replies. |
+| Most automatic replies per day                                      | 10      | 1 to 50. Mod-menu replies don't count. |
 
 Numbers in a reply are as of the moment it was written (GitHub results are cached for up to a day). The reply is not updated later.
 
@@ -31,7 +31,7 @@ The app requests the following domain:
 
 ## Data
 
-Stored in this community's app storage: for each post it replied to, the post ID, its reply's comment ID and the names of the repositories in the reply (30 days, so it never replies twice; the repository names are erased when the post is deleted or edited); a short lock while a post is handled (2 minutes); a daily reply counter (2 days); and public GitHub results for linked repositories without commit messages (up to a day). No usernames, post text or other personal data are stored, and logs contain only post IDs and outcomes.
+Stored in this community's app storage: for each post it replied to, the post ID, its reply's comment ID and the names of the repositories in the reply (30 days, so it never replies twice; the names are erased when the post is deleted or edited to drop them), and the post ID with its reply's comment ID alone (400 days, so deleting the post later still removes the reply); for each post it looked at, the names of the linked repositories (1 day, so deleting the post also drops their cached results); a deletion marker (2 days); a daily reply counter (2 days); and public GitHub results for linked repositories without commit messages (up to a day; failed lookups are not cached). Repository owner names are GitHub account names and can be personal usernames. No Reddit usernames or post text are stored, and logs contain only post IDs and outcomes.
 
 - Privacy policy: https://github.com/yowmamasita/repo-age/blob/main/reddit/PRIVACY.md
 - Terms: https://github.com/yowmamasita/repo-age/blob/main/reddit/TERMS.md

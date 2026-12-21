@@ -30,6 +30,7 @@ declare const RepoAge: {
     options?: {retryDelays?: number[]},
   ): Promise<RepoData>
   formatAge(from: string | Date, now?: Date): string
+  tokenTag(token: string): string
   commitRate(count: number, since: string, now?: Date): string | null
 }
 export default RepoAge

@@ -30,7 +30,7 @@ export async function onReq(
     const out = await route(reqMsg)
     writeJson(200, out, rspMsg)
   } catch (err) {
-    console.error(`server error; ${err instanceof Error ? err.message : err}`)
+    console.error(`server error (${err instanceof Error ? err.name : 'error'})`)
     writeJson(500, {error: 'server error', status: 500}, rspMsg)
   }
 }
@@ -79,7 +79,11 @@ async function fromReddit(id: string): Promise<Post | undefined> {
     return {
       id: p.id,
       // A text post's url is its own permalink; link posts, crossposts and galleries point elsewhere.
-      isSelf: p.url.replace(/\/?$/, '/') === own.replace(/\/?$/, '/'),
+      isSelf:
+        p.url.replace(/\/?$/, '/') === own.replace(/\/?$/, '/') &&
+        !p.pollData &&
+        !p.crosspostParentId &&
+        !p.gallery.length,
       selftext: p.body ?? '',
       createdAt: p.createdAt.getTime(),
       authorName: p.authorName,
@@ -92,7 +96,7 @@ async function fromReddit(id: string): Promise<Post | undefined> {
   }
 }
 
-// Never throw from triggers: a failed trigger may be delivered again.
+// Reply triggers never throw: a failed trigger may be delivered again, and a reply must not be repeated.
 async function safely(
   what: string,
   fn: () => Promise<string>,
@@ -100,9 +104,27 @@ async function safely(
   try {
     console.log(`${what}: ${await fn()}`)
   } catch (err) {
-    console.error(`${what}: ${err instanceof Error ? err.message : err}`)
+    console.error(
+      `${what}: failed (${err instanceof Error ? err.name : 'error'})`,
+    )
   }
   return {}
+}
+
+// Cleanup triggers throw on failure so Reddit delivers them again; every cleanup step is safe to repeat.
+async function retried(
+  what: string,
+  fn: () => Promise<string>,
+): Promise<TriggerResponse> {
+  try {
+    console.log(`${what}: ${await fn()}`)
+    return {}
+  } catch (err) {
+    console.error(
+      `${what}: failed, will be retried (${err instanceof Error ? err.name : 'error'})`,
+    )
+    throw err
+  }
 }
 
 async function onPostCreate(
@@ -120,7 +142,7 @@ async function onPostUpdate(
 ): Promise<TriggerResponse> {
   const p = req.post
   if (!p) return {}
-  return safely(`edit ${p.id}`, async () =>
+  return retried(`edit ${p.id}`, async () =>
     handleEdit(fromEvent(p, req.author?.name), await deps()),
   )
 }
@@ -128,7 +150,7 @@ async function onPostUpdate(
 async function onPostDelete(
   req: OnPostDeleteRequest,
 ): Promise<TriggerResponse> {
-  return safely(`delete ${req.postId}`, async () =>
+  return retried(`delete ${req.postId}`, async () =>
     handleDelete(req.postId, await deps()),
   )
 }
@@ -164,7 +186,11 @@ const cache: Platform = {
     return v ? JSON.parse(v) : undefined
   },
   set: async (key: string, value: unknown) => {
-    const entry = value as {expires?: number; data?: RepoData} | undefined
+    const entry = value as
+      | {expires?: number; data?: RepoData; error?: string}
+      | undefined
+    // Errors aren't cached (they can name repositories that don't exist), except the rate-limit pause, which names none.
+    if (!entry?.data && !key.startsWith('repo-age:ratelimit:')) return
     const stored = entry?.data ? {...entry, data: slim(entry.data)} : entry
     const expires = entry?.expires ?? Date.now() + 3600_000
     const ttl = Math.max(
@@ -183,12 +209,14 @@ const inSeconds = (s: number): Date => new Date(Date.now() + s * 1000)
 async function deps(): Promise<Deps> {
   const cap = await settings.get<number>('dailyCap')
   return {
-    claim: async (key, seconds) => {
-      const token = randomUUID()
+    reserve: async (key, value, seconds) => {
+      const token = `${value}#${randomUUID()}`
       await redis.set(key, token, {nx: true, expiration: inSeconds(seconds)})
-      return (await redis.get(key)) === token
+      if ((await redis.get(key)) !== token) return false
+      await redis.set(key, value, {expiration: inSeconds(seconds)}) // drop the token, keep the value
+      return true
     },
-    release: async key => {
+    deleteKey: async key => {
       await redis.del(key)
     },
     getValue: async key => (await redis.get(key)) ?? undefined,
@@ -199,16 +227,31 @@ async function deps(): Promise<Deps> {
       await redis.set(key, '0', {nx: true, expiration: inSeconds(seconds)}) // created with its expiry
       return redis.incrBy(key, 1)
     },
-    peekCount: async key => Number((await redis.get(key)) ?? 0),
+    unbump: async key => {
+      await redis.incrBy(key, -1)
+    },
     lookup: (owner, repo) =>
       RepoAge.lookup(owner, repo, cache, {retryDelays: [1000, 3000]}),
+    forgetRepo: async ({owner, repo}) => {
+      const tags = new Set(['anon', RepoAge.tokenTag(await cache.token())])
+      await redis.del(
+        ...[...tags].map(tag =>
+          `gh:repo-age:v3:${tag}:${owner}/${repo}`.toLowerCase(),
+        ),
+      )
+    },
     recheck: fromReddit,
     comment: async (postId, text) => {
       const c = await reddit.submitComment({id: postId as `t3_${string}`, text})
       return {id: c.id}
     },
     deleteComment: async commentId => {
-      const c = await reddit.getCommentById(commentId as `t1_${string}`)
+      let c: Awaited<ReturnType<typeof reddit.getCommentById>>
+      try {
+        c = await reddit.getCommentById(commentId as `t1_${string}`)
+      } catch {
+        return // already gone
+      }
       await c.delete()
     },
     appName: context.appName ?? 'repo-age',

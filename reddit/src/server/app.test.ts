@@ -37,15 +37,16 @@ function fake(over: Partial<Deps> = {}) {
   const store = new Map<string, string>()
   const sent: {postId: string; text: string}[] = []
   const deleted: string[] = []
+  const forgotten: string[] = []
   const logs: string[] = []
   let n = 0
   const deps: Deps = {
-    claim: async key => {
+    reserve: async (key, value) => {
       if (store.has(key)) return false
-      store.set(key, 'x')
+      store.set(key, value)
       return true
     },
-    release: async key => {
+    deleteKey: async key => {
       store.delete(key)
     },
     getValue: async key => store.get(key),
@@ -57,8 +58,13 @@ function fake(over: Partial<Deps> = {}) {
       store.set(key, String(v))
       return v
     },
-    peekCount: async key => Number(store.get(key) ?? 0),
+    unbump: async key => {
+      store.set(key, String(Number(store.get(key) ?? 0) - 1))
+    },
     lookup: async () => data,
+    forgetRepo: async ref => {
+      forgotten.push(`${ref.owner}/${ref.repo}`)
+    },
     recheck: async id => post({id}),
     comment: async (postId, text) => {
       sent.push({postId, text})
@@ -75,7 +81,7 @@ function fake(over: Partial<Deps> = {}) {
     log: msg => logs.push(msg),
     ...over,
   }
-  return {deps, store, sent, deleted, logs}
+  return {deps, store, sent, deleted, forgotten, logs}
 }
 
 test('extractRepos: link destinations and bare URLs on github.com only, outside code', () => {
@@ -165,7 +171,7 @@ test('replies once, books before sending, and counts toward the daily cap', asyn
     repos: ['octocat/Hello-World'],
   })
   assert.equal(f.store.get('count:2026-12-21'), '1')
-  assert.equal(f.store.has('claim:t3_abc'), false)
+  assert.ok(f.store.get('map:t3_abc') === 't1_new')
   assert.equal(await handlePost(post(), f.deps), 'already handled')
   assert.equal(
     await handlePost(post(), f.deps, {manual: true}),
@@ -180,7 +186,8 @@ test('two deliveries at the same time still reply once', async () => {
     handlePost(post(), f.deps),
     handlePost(post(), f.deps),
   ])
-  assert.deepEqual(results.sort(), ['already being handled', 'replied t1_1'])
+  assert.deepEqual(results.sort(), ['already handled', 'replied t1_1'])
+  assert.equal(f.store.get('count:2026-12-21'), '1') // the loser gave its cap slot back
   assert.equal(f.sent.length, 1)
 })
 
@@ -257,7 +264,7 @@ test('a failed comment is logged without details and never retried', async () =>
   assert.equal(await handlePost(post(), f.deps), 'already handled')
 })
 
-test('failed lookups release the claim so the post can be tried again; nothing is counted', async () => {
+test('failed lookups leave nothing booked so the post can be tried again; nothing is counted', async () => {
   const f = fake({
     lookup: async () => {
       throw new Error('404')
@@ -267,7 +274,6 @@ test('failed lookups release the claim so the post can be tried again; nothing i
     await handlePost(post(), f.deps),
     'no repository could be looked up',
   )
-  assert.equal(f.store.has('claim:t3_abc'), false)
   assert.equal(f.store.has('reply:t3_abc'), false)
   assert.equal(f.store.get('count:2026-12-21'), undefined)
   f.deps.lookup = async () => data
@@ -282,6 +288,12 @@ test('slow lookups stop at the time budget and the reply uses what arrived', asy
       t += owner === 'a' ? 5_000 : 30_000 // the second lookup uses up the budget
       return {...data, fullName: `${owner}/r`}
     },
+    recheck: async id =>
+      post({
+        id,
+        selftext:
+          'https://github.com/a/r https://github.com/b/r https://github.com/c/r',
+      }),
   })
   const r = await handlePost(
     post({
@@ -302,9 +314,12 @@ test('deleting the post deletes the reply and forgets the repositories', async (
   assert.equal(await handleDelete('t3_abc', f.deps), 'reply deleted')
   assert.deepEqual(f.deleted, ['t1_1'])
   assert.deepEqual(JSON.parse(f.store.get('reply:t3_abc') ?? '{}'), {
-    commentId: '',
+    commentId: 't1_1',
     repos: [],
   })
+  assert.deepEqual(f.forgotten, ['octocat/hello-world'])
+  assert.equal(f.store.has('looked:t3_abc'), false)
+  assert.equal(f.store.has('map:t3_abc'), false)
   assert.equal(
     await handlePost(post(), f.deps, {manual: true}),
     'already handled',
@@ -334,4 +349,127 @@ test('an edit that drops the linked repositories deletes the reply; other edits 
 test('validateCap', () => {
   assert.equal(validateCap(10), undefined)
   for (const bad of [0, 51, 2.5, '10', undefined]) assert.ok(validateCap(bad))
+})
+
+test('two deliveries one after the other still reply once', async () => {
+  const f = fake()
+  // the second delivery read "no reply yet" before the first one finished
+  let release: () => void = () => {}
+  const gate = new Promise<void>(r => {
+    release = r
+  })
+  const slowLookup = f.deps.lookup
+  f.deps.lookup = async (o, r) => {
+    await gate
+    return slowLookup(o, r)
+  }
+  const first = handlePost(post(), f.deps)
+  const second = handlePost(post(), f.deps)
+  release()
+  assert.deepEqual((await Promise.all([first, second])).sort(), [
+    'already handled',
+    'replied t1_1',
+  ])
+  assert.equal(f.sent.length, 1)
+})
+
+test('a post edited to drop a link during the lookup gets a reply only about what it still links', async () => {
+  const f = fake({
+    recheck: async id =>
+      post({id, selftext: 'now only https://github.com/b/r'}),
+    lookup: async owner => ({...data, fullName: `${owner}/r`}),
+  })
+  assert.equal(
+    await handlePost(
+      post({selftext: 'https://github.com/a/r https://github.com/b/r'}),
+      f.deps,
+    ),
+    'replied t1_1',
+  )
+  assert.match(f.sent[0]?.text ?? '', /b\/r/)
+  assert.doesNotMatch(f.sent[0]?.text ?? '', /a\/r/)
+  const g = fake({
+    recheck: async id => post({id, selftext: 'no links any more'}),
+  })
+  assert.equal(await handlePost(post(), g.deps), 'links removed by an edit')
+  assert.equal(g.sent.length, 0)
+})
+
+test('a post deleted while the comment is being sent gets its reply removed', async () => {
+  const f = fake()
+  f.deps.comment = async (postId, text) => {
+    await handleDelete(postId, f.deps) // the delete event lands mid-submission
+    f.sent.push({postId, text})
+    return {id: 't1_late'}
+  }
+  assert.equal(
+    await handlePost(post(), f.deps),
+    'post was deleted meanwhile; reply removed',
+  )
+  assert.deepEqual(f.deleted, ['t1_late'])
+  assert.deepEqual(JSON.parse(f.store.get('reply:t3_abc') ?? '{}'), {
+    commentId: 't1_late',
+    repos: [],
+  })
+})
+
+test('a deletion whose comment removal fails throws (so it is redelivered) but already erased the names', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  f.deps.deleteComment = async () => {
+    throw new Error('reddit down')
+  }
+  await assert.rejects(handleDelete('t3_abc', f.deps))
+  assert.deepEqual(JSON.parse(f.store.get('reply:t3_abc') ?? '{}').repos, [])
+  f.deps.deleteComment = async id => {
+    f.deleted.push(id)
+  }
+  assert.equal(await handleDelete('t3_abc', f.deps), 'reply deleted')
+  assert.deepEqual(f.deleted, ['t1_1'])
+})
+
+test('after the 30-day record expires, deleting the post still removes the reply', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  f.store.delete('reply:t3_abc') // only the long-lived post -> comment map is left
+  assert.equal(await handleDelete('t3_abc', f.deps), 'reply deleted')
+  assert.deepEqual(f.deleted, ['t1_1'])
+})
+
+test('deleting a post that was never answered drops the cached GitHub results for its links', async () => {
+  const f = fake({
+    lookup: async () => {
+      throw new Error('404')
+    },
+  })
+  await handlePost(post(), f.deps)
+  assert.equal(await handleDelete('t3_abc', f.deps), 'nothing to clean up')
+  assert.deepEqual(f.forgotten, ['octocat/hello-world'])
+})
+
+test('the daily cap holds under concurrency', async () => {
+  const f = fake({dailyCap: 1})
+  const results = await Promise.all([
+    handlePost(post({id: 't3_1'}), f.deps),
+    handlePost(post({id: 't3_2'}), f.deps),
+  ])
+  assert.deepEqual(results.sort(), ['daily cap of 1 reached', 'replied t1_1'])
+  assert.equal(f.sent.length, 1)
+  assert.equal(f.store.get('count:2026-12-21'), '1')
+})
+
+test('extractRepos ignores double-backtick code, unclosed fences and reference labels; uses reference destinations', () => {
+  assert.deepEqual(extractRepos('``https://github.com/in/code``'), [])
+  assert.deepEqual(
+    extractRepos('text\n```\nhttps://github.com/never/closed'),
+    [],
+  )
+  assert.deepEqual(
+    extractRepos('[github.com/label/only][1]\n\n[1]: https://example.com/x'),
+    [],
+  )
+  assert.deepEqual(
+    extractRepos('see [the repo][r]\n\n[r]: https://github.com/real/dest'),
+    [{owner: 'real', repo: 'dest'}],
+  )
 })
