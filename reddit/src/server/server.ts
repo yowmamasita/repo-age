@@ -1,4 +1,4 @@
-// Devvit glue: routes Reddit's trigger, menu and settings-validation calls to app.ts.
+// Devvit glue: routes Reddit's trigger, menu, scheduler and settings-validation calls to app.ts.
 import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import type {IncomingMessage, ServerResponse} from 'node:http'
@@ -13,15 +13,16 @@ import type {
   UiResponse,
 } from '@devvit/web/shared'
 import {
+  type AppComment,
   type Deps,
   handleDelete,
   handleEdit,
   handlePost,
-  type Post,
-  runCleanups,
+  type ReadResult,
+  runChecks,
   validateCap,
 } from './app.ts'
-import RepoAge, {type Platform, type RepoData} from './vendor/core.cjs'
+import RepoAge, {type Platform} from './vendor/core.cjs'
 
 export async function onReq(
   reqMsg: IncomingMessage,
@@ -45,9 +46,9 @@ async function route(reqMsg: IncomingMessage): Promise<PartialJsonValue> {
       return onPostUpdate(await readJson<OnPostUpdateRequest>(reqMsg))
     case '/internal/on/post/delete':
       return onPostDelete(await readJson<OnPostDeleteRequest>(reqMsg))
-    case '/internal/scheduler/cleanup':
+    case '/internal/scheduler/check':
       await readJson<unknown>(reqMsg)
-      console.log(`cleanup: ${await runCleanups(await deps())}`)
+      console.log(`scheduled check: ${await runChecks(await deps())}`)
       return {}
     case '/internal/menu/post/reply':
       return onMenuReply(await readJson<MenuItemRequest>(reqMsg))
@@ -61,27 +62,25 @@ async function route(reqMsg: IncomingMessage): Promise<PartialJsonValue> {
   }
 }
 
-const ms = (t: number): number => (t < 1e12 ? t * 1000 : t) // PostV2 timestamps are in seconds
-
-function fromEvent(
-  p: NonNullable<OnPostCreateRequest['post']>,
-  authorName?: string,
-): Post {
-  return {
-    id: p.id,
-    isSelf: p.isSelf && !p.crosspostParentId && !p.isPoll && !p.isGallery,
-    selftext: p.selftext,
-    createdAt: ms(p.createdAt),
-    authorName,
-    removed: p.spam || p.deleted,
-  }
-}
-
-async function fromReddit(id: string): Promise<Post | undefined> {
+/**
+ * Reads a post from Reddit. Event payloads aren't used for this: in a real PostCreate event isSelf was missing.
+ * 'gone' only when Reddit says the post was deleted; any other failure is 'error' (unsure).
+ */
+async function readPost(id: string): Promise<ReadResult> {
+  let p: Awaited<ReturnType<typeof reddit.getPostById>>
   try {
-    const p = await reddit.getPostById(id as `t3_${string}`)
-    const own = `https://www.reddit.com${p.permalink}`
-    return {
+    p = await reddit.getPostById(id as `t3_${string}`)
+  } catch (err) {
+    return /\b404\b|not\s*found/i.test(String(err))
+      ? {status: 'gone'}
+      : {status: 'error'}
+  }
+  if (p.removedByCategory === 'deleted' || p.authorName === '[deleted]')
+    return {status: 'gone'}
+  const own = `https://www.reddit.com${p.permalink}`
+  return {
+    status: 'ok',
+    post: {
       id: p.id,
       // A text post's url is its own permalink; link posts, crossposts and galleries (/gallery/<id>) point
       // elsewhere. (post.gallery is not usable here: it had one entry on a plain text post.)
@@ -95,9 +94,7 @@ async function fromReddit(id: string): Promise<Post | undefined> {
       removed: p.removed || p.spam || !!p.removedByCategory,
       locked: p.locked,
       archived: p.archived,
-    }
-  } catch {
-    return undefined // deleted or not visible
+    },
   }
 }
 
@@ -116,7 +113,7 @@ async function safely(
   return {}
 }
 
-// Cleanup triggers throw on failure so Reddit delivers them again; every cleanup step is safe to repeat.
+// Check triggers throw on failure so Reddit delivers them again; the hourly check also retries them.
 async function retried(
   what: string,
   fn: () => Promise<string>,
@@ -135,28 +132,22 @@ async function retried(
 async function onPostCreate(
   req: OnPostCreateRequest,
 ): Promise<TriggerResponse> {
-  const p = req.post
-  if (!p) return {}
-  // Event payloads don't carry every post field reliably (isSelf was missing in a real PostCreate), so the
-  // post is read from Reddit itself, the same way the mod menu and the pre-send re-check read it.
-  return safely(`post ${p.id}`, async () => {
-    const post = await fromReddit(p.id)
-    return post ? handlePost(post, await deps()) : 'post not found'
+  const id = req.post?.id
+  if (!id) return {}
+  return safely(`post ${id}`, async () => {
+    const read = await readPost(id)
+    return read.status === 'ok'
+      ? handlePost(read.post, await deps())
+      : `post could not be read (${read.status})`
   })
 }
 
 async function onPostUpdate(
   req: OnPostUpdateRequest,
 ): Promise<TriggerResponse> {
-  const p = req.post
-  if (!p) return {}
-  return retried(`edit ${p.id}`, async () => {
-    const post = await fromReddit(p.id)
-    return handleEdit(
-      post ?? {...fromEvent(p), selftext: p.selftext ?? ''},
-      await deps(),
-    )
-  })
+  const id = req.post?.id
+  if (!id) return {}
+  return retried(`edit ${id}`, async () => handleEdit(id, await deps()))
 }
 
 async function onPostDelete(
@@ -168,10 +159,11 @@ async function onPostDelete(
 }
 
 async function onMenuReply(req: MenuItemRequest): Promise<UiResponse> {
-  const post = await fromReddit(req.targetId)
-  const outcome = post
-    ? await handlePost(post, await deps(), {manual: true})
-    : 'post not found'
+  const read = await readPost(req.targetId)
+  const outcome =
+    read.status === 'ok'
+      ? await handlePost(read.post, await deps(), {manual: true})
+      : 'post could not be read'
   const ok = outcome.startsWith('replied')
   return {
     showToast: {
@@ -181,38 +173,10 @@ async function onMenuReply(req: MenuItemRequest): Promise<UiResponse> {
   }
 }
 
-/** Only the fields the reply needs are cached: no commit messages or URLs. */
-function slim(data: RepoData): RepoData {
-  return {
-    ...data,
-    firstCommit: data.firstCommit
-      ? {sha: '', date: data.firstCommit.date, message: '', url: ''}
-      : null,
-  }
-}
-
-/** GitHub results are cached in this installation's Redis for as long as core.js says (a day at most). */
-const cache: Platform = {
-  get: async (key: string) => {
-    const v = await redis.get(`gh:${key}`)
-    return v ? JSON.parse(v) : undefined
-  },
-  set: async (key: string, value: unknown) => {
-    const entry = value as
-      | {expires?: number; data?: RepoData; error?: string}
-      | undefined
-    // Errors aren't cached (they can name repositories that don't exist), except the rate-limit pause, which names none.
-    if (!entry?.data && !key.startsWith('repo-age:ratelimit:')) return
-    const stored = entry?.data ? {...entry, data: slim(entry.data)} : entry
-    const expires = entry?.expires ?? Date.now() + 3600_000
-    const ttl = Math.max(
-      60,
-      Math.min(86400, Math.ceil((expires - Date.now()) / 1000)),
-    )
-    await redis.set(`gh:${key}`, JSON.stringify(stored), {
-      expiration: new Date(Date.now() + ttl * 1000),
-    })
-  },
+/** GitHub results are not cached: nothing derived from a post outlives the request that looked it up. */
+const noCache: Platform = {
+  get: async () => undefined,
+  set: async () => {},
   token: async () => (await settings.get<string>('githubToken')) ?? '',
 }
 
@@ -220,6 +184,7 @@ const inSeconds = (s: number): Date => new Date(Date.now() + s * 1000)
 
 async function deps(): Promise<Deps> {
   const cap = await settings.get<number>('dailyCap')
+  const appName = context.appName ?? 'repo-age'
   return {
     reserve: async (key, value, seconds) => {
       const token = `${value}#${randomUUID()}`
@@ -227,9 +192,6 @@ async function deps(): Promise<Deps> {
       if ((await redis.get(key)) !== token) return false
       await redis.set(key, value, {expiration: inSeconds(seconds)}) // drop the token, keep the value
       return true
-    },
-    deleteKey: async key => {
-      await redis.del(key)
     },
     getValue: async key => (await redis.get(key)) ?? undefined,
     setValue: async (key, value, seconds) => {
@@ -243,43 +205,56 @@ async function deps(): Promise<Deps> {
       await redis.incrBy(key, -1)
     },
     lookup: (owner, repo, signal) =>
-      RepoAge.lookup(owner, repo, cache, {
+      RepoAge.lookup(owner, repo, noCache, {
         retryDelays: [1000, 3000],
         fetchImpl: (url, init) => fetch(url, {...init, signal}),
       }),
-    forgetRepo: async ({owner, repo}) => {
-      const tags = new Set(['anon', RepoAge.tokenTag(await cache.token())])
-      await redis.del(
-        ...[...tags].map(tag =>
-          `gh:repo-age:v3:${tag}:${owner}/${repo}`.toLowerCase(),
-        ),
-      )
+    readPost,
+    appComments: async postId => {
+      const all = await reddit
+        .getComments({
+          postId: postId as `t3_${string}`,
+          depth: 1,
+          limit: 1000,
+          pageSize: 100,
+        })
+        .all()
+      return all
+        .filter(
+          c =>
+            c.parentId === postId &&
+            c.authorName.toLowerCase() === appName.toLowerCase(),
+        )
+        .map(
+          (c): AppComment => ({
+            id: c.id,
+            body: c.body,
+            createdAt: c.createdAt.getTime(),
+          }),
+        )
     },
-    recheck: fromReddit,
     comment: async (postId, text) => {
       const c = await reddit.submitComment({id: postId as `t3_${string}`, text})
       return {id: c.id}
     },
     deleteComment: async commentId => {
-      let c: Awaited<ReturnType<typeof reddit.getCommentById>>
-      try {
-        c = await reddit.getCommentById(commentId as `t1_${string}`)
-      } catch (err) {
-        if (/not\s*found|404/i.test(String(err))) return // confirmed gone
-        throw err // may still be there: the caller retries
-      }
-      if (c.authorName === '[deleted]' || c.body === '[deleted]' || c.removed)
-        return
+      const c = await reddit.getCommentById(commentId as `t1_${string}`)
       await c.delete()
     },
-    queueCleanup: async (postId, commentId) => {
-      await redis.hSet('cleanups', {[postId]: commentId})
+    queueCheck: async postId => {
+      await redis.hSet('checks', {[postId]: String(Date.now())})
     },
-    dropCleanup: async postId => {
-      await redis.hDel('cleanups', [postId])
+    dropCheck: async postId => {
+      await redis.hDel('checks', [postId])
     },
-    pendingCleanups: async () => (await redis.hGetAll('cleanups')) ?? {},
-    appName: context.appName ?? 'repo-age',
+    pendingChecks: async () =>
+      Object.fromEntries(
+        Object.entries((await redis.hGetAll('checks')) ?? {}).map(([k, v]) => [
+          k,
+          Number(v) || 0,
+        ]),
+      ),
+    appName,
     autoReply: (await settings.get<boolean>('autoReply')) ?? true,
     dailyCap: typeof cap === 'number' && cap >= 1 && cap <= 50 ? cap : 10,
     now: () => Date.now(),
