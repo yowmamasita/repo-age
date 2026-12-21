@@ -6,11 +6,13 @@ See how old a GitHub repository really is. Repo Age puts a small badge next to t
 
 Hover it for details, click it to open that first commit.
 
-- Oldest commit date, hash and message
-- When the repository was created on GitHub (and a note when the commit history is older, meaning it was imported)
+- Oldest commit on the default branch: date, hash and message
+- When the repository was created on GitHub, with a note when the history is older than that (imported, moved or backdated)
 - Last push and commit count on the default branch
 
-The first commit is the honest age of a project. A repository created last week can carry ten years of history, and a "mature" looking project can be a week-old fork with a squashed history.
+The first commit is usually a better measure of a project's age than its GitHub creation date. A repository created last week can carry ten years of history, and a mature looking project can be a week-old fork with a squashed history.
+
+Some limits: commit dates are set by whoever made the commit and can be backdated. "Oldest" means the last commit in GitHub's listing of the default branch, which is the root commit in almost all repositories but is not guaranteed to have the earliest timestamp when a history has several roots or rewritten dates. When GitHub cannot return that commit (it sometimes times out on histories with over a million commits), the badge shows the GitHub creation date instead, labelled "on GitHub", and tries again on a later visit.
 
 ## Install
 
@@ -23,9 +25,9 @@ The first commit is the honest age of a project. A repository created last week 
 
 ## How it works
 
-Three GitHub API requests per repository: the repository itself, the first page of commits on the default branch with `per_page=1` (whose `Link` header gives the commit count), and the last page, which holds the oldest commit. Results are cached for a week.
+Three GitHub API requests per repository: the repository itself, the first page of commits on the default branch with `per_page=1` (its `Link` header gives the commit count), and the last page, pinned to the head commit from the first page, which holds the oldest commit. Results are cached for a week, separately for each token. When GitHub reports a rate limit, all lookups pause until it resets.
 
-Without a token GitHub allows 60 requests an hour (about 20 repositories). Add a token with no scopes in the extension options, or through the userscript menu, to raise that to 5,000.
+Without a token GitHub allows 60 requests an hour (about 20 repositories). A token with no scopes raises that to 5,000: paste it in the extension options, or in the userscript use your manager's menu (Repo Age › Set GitHub token).
 
 ## Develop
 

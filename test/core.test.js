@@ -55,7 +55,7 @@ test('fetchAge walks to the last page', async () => {
   const f = fakeFetch({
     [base]: { body: { full_name: 'o/r', created_at: '2026-07-28T11:59:10Z', pushed_at: '2026-12-20T22:44:19Z', default_branch: 'main' } },
     [`${base}/commits?per_page=1&sha=main`]: { body: [commit('new', '2026-12-20T00:00:00Z')], headers: { Link: '<x?per_page=1&page=2>; rel="next", <x?per_page=1&sha=main&page=1763>; rel="last"' } },
-    [`${base}/commits?per_page=1&sha=main&page=1763`]: { body: [commit('0d30e3e', '2026-07-28T12:10:12Z')] },
+    [`${base}/commits?per_page=1&sha=new&page=1763`]: { body: [commit('0d30e3e', '2026-07-28T12:10:12Z')] },
   });
   const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f, token: 'T' });
   assert.equal(d.firstCommit.sha, '0d30e3e');
@@ -65,6 +65,7 @@ test('fetchAge walks to the last page', async () => {
   const desc = RepoAge.describe(d, new Date('2026-12-21T00:00:00Z'));
   assert.equal(desc.text, '4 mo 22 d old');
   assert.match(desc.title, /Commits on main: 1,763/);
+  assert.match(desc.title, /Oldest commit on main: 2026-07-28/);
   assert.equal(desc.imported, false);
 });
 
@@ -95,10 +96,10 @@ test('lookup caches results and rate-limit errors', async () => {
   const platform = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => '' };
   const limited = fakeFetch({ [base]: { status: 403, body: {}, headers: { 'x-ratelimit-remaining': '0' } } });
   await assert.rejects(RepoAge.lookup('o', 'r', platform, { fetchImpl: limited, now: 1000 }), (e) => e.rateLimited);
-  // second call inside 10 minutes hits the cached error, no request
+  // second call inside the pause hits the cached error, no request
   await assert.rejects(RepoAge.lookup('o', 'R', platform, { fetchImpl: limited, now: 2000 }), (e) => e.cached && e.rateLimited);
   assert.equal(limited.calls.length, 1);
-  // after expiry it retries and caches success
+  // after the default one-minute pause it retries and caches success
   const ok = fakeFetch({
     [base]: { body: { full_name: 'o/r', default_branch: 'main' } },
     [`${base}/commits?per_page=1&sha=main`]: { body: [commit('a', '2026-01-01T00:00:00Z')] },
@@ -137,13 +138,114 @@ test('last page that keeps failing with 5xx falls back to the creation date', as
   const f = fakeFetch({
     [base]: { body: { full_name: 'o/r', created_at: '2020-01-01T00:00:00Z', default_branch: 'main' } },
     [`${base}/commits?per_page=1&sha=main`]: { body: [commit('new', '2026-12-20T00:00:00Z')], headers: { Link: '<x?page=900000>; rel="last"' } },
-    [`${base}/commits?per_page=1&sha=main&page=900000`]: { status: 500, body: {} },
+    [`${base}/commits?per_page=1&sha=new&page=900000`]: { status: 500, body: {} },
   });
   const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f, retryDelays: [1, 1, 1] });
   assert.equal(f.calls.length, 2 + 4);
-  assert.equal(d.timedOut, true);
+  assert.equal(d.incomplete, true);
   assert.equal(d.empty, false);
   const desc = RepoAge.describe(d, new Date('2026-12-21T00:00:00Z'));
   assert.equal(desc.text, '6 y 11 mo on GitHub');
   assert.match(desc.title, /900,000/);
+});
+
+test('next without last is treated as incomplete, not as a one-commit repo', async () => {
+  const f = fakeFetch({
+    [base]: { body: { full_name: 'o/r', created_at: '2020-01-01T00:00:00Z', default_branch: 'main' } },
+    [`${base}/commits?per_page=1&sha=main`]: { body: [commit('new', '2026-12-20T00:00:00Z')], headers: { Link: '<x?page=2>; rel="next"' } },
+  });
+  const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f });
+  assert.equal(d.incomplete, true);
+  assert.equal(d.firstCommit, null);
+  assert.match(RepoAge.describe(d).text, /on GitHub$/);
+});
+
+test('last page is pinned to the head sha, and an empty last page is incomplete', async () => {
+  const f = fakeFetch({
+    [base]: { body: { full_name: 'o/r', created_at: '2020-01-01T00:00:00Z', default_branch: 'main' } },
+    [`${base}/commits?per_page=1&sha=main`]: { body: [commit('abc123', '2026-12-20T00:00:00Z')], headers: { Link: '<x?page=5>; rel="last"' } },
+    [`${base}/commits?per_page=1&sha=abc123&page=5`]: { body: [] },
+  });
+  const d = await RepoAge.fetchAge('o', 'r', { fetchImpl: f });
+  assert.equal(f.calls[2].url, `${base}/commits?per_page=1&sha=abc123&page=5`);
+  assert.equal(d.incomplete, true);
+  assert.equal(d.empty, false);
+});
+
+test('branch with an empty commit list is empty', async () => {
+  const f = fakeFetch({
+    [base]: { body: { full_name: 'o/r', default_branch: 'main' } },
+    [`${base}/commits?per_page=1&sha=main`]: { body: [] },
+  });
+  assert.equal((await RepoAge.fetchAge('o', 'r', { fetchImpl: f })).empty, true);
+});
+
+function memPlatform(token = '') {
+  const mem = new Map();
+  return { mem, token: async () => token, get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); },
+    keys: async () => [...mem.keys()], remove: async (ks) => ks.forEach((k) => mem.delete(k)) };
+}
+const okRoutes = () => fakeFetch({
+  [base]: { body: { full_name: 'o/r', default_branch: 'main' } },
+  [`${base}/commits?per_page=1&sha=main`]: { body: [commit('a', '2026-01-01T00:00:00Z')] },
+});
+
+test('cache entries are separate per token and never store the token itself', async () => {
+  const p = memPlatform('');
+  const f = okRoutes();
+  await RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 0 });
+  p.token = async () => 'secret-token';
+  await RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 1 });
+  assert.equal(f.calls.length, 4); // second token misses the cache
+  assert.ok(f.calls[2].opts.headers.Authorization.endsWith('secret-token'));
+  assert.ok(![...p.mem.keys()].some((k) => k.includes('secret')));
+  assert.notEqual(RepoAge.tokenTag('a'), RepoAge.tokenTag('b'));
+});
+
+test('a rate limit pauses every repository until reset', async () => {
+  const p = memPlatform();
+  const resetSec = Math.floor(Date.now() / 1000) + 1800;
+  const limited = fakeFetch({ [base]: { status: 403, body: {}, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetSec) } } });
+  const now = Date.now();
+  await assert.rejects(RepoAge.lookup('o', 'r', p, { fetchImpl: limited, now }), (e) => e.rateLimited && e.retryAt === resetSec * 1000);
+  const other = fakeFetch({});
+  await assert.rejects(RepoAge.lookup('x', 'y', p, { fetchImpl: other, now: now + 1000 }), (e) => e.cached && e.rateLimited);
+  assert.equal(other.calls.length, 0);
+  // after the reset, lookups resume
+  const d = await RepoAge.lookup('o', 'r', p, { fetchImpl: okRoutes(), now: resetSec * 1000 + 1 });
+  assert.equal(d.firstCommit.sha, 'a');
+});
+
+test('secondary rate limit (403 + Retry-After) counts as rate-limited', async () => {
+  const f = fakeFetch({ [base]: { status: 403, body: {}, headers: { 'retry-after': '120', 'x-ratelimit-remaining': '4000' } } });
+  const t = Date.now();
+  await assert.rejects(RepoAge.fetchAge('o', 'r', { fetchImpl: f }), (e) => e.rateLimited && e.retryAt >= t + 119000);
+});
+
+test('empty results are cached for an hour, not a week', async () => {
+  const p = memPlatform();
+  const f = fakeFetch({ [base]: { body: { full_name: 'o/r', default_branch: 'main' } }, [`${base}/commits?per_page=1&sha=main`]: { status: 409, body: {} } });
+  await RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 0 });
+  const entry = [...p.mem.values()][0];
+  assert.equal(entry.expires, 3600 * 1000);
+});
+
+test('cache write failures do not break the lookup', async () => {
+  const p = memPlatform();
+  p.set = async () => { throw new Error('quota'); };
+  const d = await RepoAge.lookup('o', 'r', p, { fetchImpl: okRoutes(), now: 0 });
+  assert.equal(d.firstCommit.sha, 'a');
+});
+
+test('prune removes expired entries once a day and keeps the token', async () => {
+  const p = memPlatform();
+  p.mem.set('token', 'x');
+  p.mem.set('repo-age:token', 'y');
+  p.mem.set(`${RepoAge.CACHE_PREFIX}anon:a/b`, { expires: 50 });
+  p.mem.set(`${RepoAge.CACHE_PREFIX}anon:c/d`, { expires: 500 });
+  p.mem.set('repo-age:ratelimit:anon', { expires: 10 });
+  assert.equal(await RepoAge.prune(p, 100), 2);
+  assert.deepEqual([...p.mem.keys()].sort(), ['repo-age:pruned', 'repo-age:token', `${RepoAge.CACHE_PREFIX}anon:c/d`, 'token'].sort());
+  p.mem.set(`${RepoAge.CACHE_PREFIX}anon:e/f`, { expires: 1 });
+  assert.equal(await RepoAge.prune(p, 200), 0); // already pruned today
 });

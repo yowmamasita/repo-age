@@ -1,10 +1,26 @@
 # Repo Age privacy policy
 
-Repo Age collects nothing and has no server.
+Last updated: 21 December 2026
 
-- On a github.com repository page it asks the GitHub API (api.github.com) for that repository's details and its oldest commit. GitHub sees these requests as it sees your normal browsing of the same page.
-- Results are cached in your browser's local extension storage for up to seven days so the same repository is not looked up again.
-- If you add a GitHub token in the options, it is stored only in your browser's local extension storage and sent only to api.github.com.
-- No analytics, no tracking, no data is sent to the developer or any third party.
+Repo Age has no server, no analytics and no tracking. The developer receives no data from it.
 
-Questions: https://github.com/yowmamasita/repo-age/issues
+## What leaves your browser, and to whom
+
+When you open a page of a repository on github.com, Repo Age asks the GitHub REST API (api.github.com) about that repository: its details and two pages of its commit list. GitHub therefore receives the owner and name of the repository you are viewing, plus the usual request data (your IP address, browser user agent), just as it does when you browse the same page. No cookies are sent with these requests. Nothing is sent anywhere else.
+
+If you save a GitHub token, it is sent with these requests, and only to api.github.com, to raise GitHub's rate limit. In Firefox, saving a token asks for your consent to share authentication information; withdrawing that consent deletes the token and the results looked up with it.
+
+## What is stored on your device
+
+- Lookup results (repository name, oldest commit date, hash and message, creation date, last push, commit count) in the extension's local storage, or your userscript manager's storage, for up to seven days. Expired entries are deleted automatically. "Clear cached ages" in the options deletes all of them at once.
+- The optional GitHub token, in the same storage, until you remove it.
+- In private or incognito windows, nothing is written: results live in memory for that page only.
+- The userscript stores nothing if your userscript manager gives it no storage of its own. It never uses github.com's own localStorage.
+
+## Chrome Web Store: Limited Use
+
+The use of information received from GitHub and the browser adheres to the Chrome Web Store User Data Policy, including the Limited Use requirements. Data is used only to show a repository's age on the page you are viewing. It is not sold, not transferred to third parties, not used for advertising, and not used to determine creditworthiness or for lending.
+
+## Contact
+
+Questions and requests: https://github.com/yowmamasita/repo-age/issues

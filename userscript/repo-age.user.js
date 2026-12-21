@@ -12,8 +12,15 @@
 // @match        https://github.com/*
 // @icon         https://raw.githubusercontent.com/yowmamasita/repo-age/main/extension/icons/icon-48.png
 // @connect      api.github.com
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.deleteValue
+// @grant        GM.listValues
+// @grant        GM.registerMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
 // ==/UserScript==
@@ -25,8 +32,11 @@
 
 const RepoAge = (() => {
   const API = 'https://api.github.com';
-  const CACHE_PREFIX = 'repo-age:v1:';
+  const CACHE_PREFIX = 'repo-age:v2:';
+  const RATE_PREFIX = 'repo-age:ratelimit:';
+  const PRUNE_KEY = 'repo-age:pruned';
   const CACHE_MS = 7 * 24 * 3600 * 1000; // the first commit of a repo practically never changes
+  const EMPTY_CACHE_MS = 3600 * 1000;
   const ERROR_CACHE_MS = 10 * 60 * 1000;
   const BADGE_ID = 'repo-age-badge';
 
@@ -98,6 +108,10 @@ const RepoAge = (() => {
     return new Date(date).toISOString().slice(0, 10);
   }
 
+  function hasRel(link, rel) {
+    return !!link && link.split(',').some((part) => part.includes(`rel="${rel}"`));
+  }
+
   async function getJson(url, token, fetchImpl, retryDelays = [1500, 4000, 8000]) {
     const headers = { Accept: 'application/vnd.github+json' };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -112,17 +126,24 @@ const RepoAge = (() => {
     if (!res.ok) {
       const err = new Error(`GitHub API ${res.status}`);
       err.status = res.status;
-      err.rateLimited = (res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0';
-      if (res.status === 429) err.rateLimited = true;
+      const retryAfter = Number(res.headers.get('retry-after')) || 0;
+      const reset = Number(res.headers.get('x-ratelimit-reset')) || 0;
+      // Primary limit: 403/429 with remaining 0. Secondary limit: 403/429 with Retry-After.
+      if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryAfter > 0))) {
+        err.rateLimited = true;
+        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : reset > 0 ? reset * 1000 : undefined;
+      }
       throw err;
     }
     return { body: await res.json(), link: res.headers.get('link') };
   }
 
   /**
-   * Looks up a repository's oldest commit on its default branch (newest first,
-   * so it is the last item of the last page with per_page=1), plus when the
-   * repository was created on GitHub. Three API requests per repository.
+   * Looks up a repository's oldest commit on its default branch, plus when the repository
+   * was created on GitHub. GitHub lists commits newest first, so with per_page=1 the last
+   * page holds the oldest commit reachable from the branch head. The last-page request is
+   * pinned to the head SHA from the first page, so a push in between cannot shift it.
+   * Three API requests per repository.
    */
   async function fetchAge(owner, repo, { token, fetchImpl = fetch, retryDelays } = {}) {
     const base = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
@@ -131,19 +152,25 @@ const RepoAge = (() => {
     const branch = encodeURIComponent(info.default_branch || 'HEAD');
     let first;
     let count = null;
-    let timedOut = false;
+    let incomplete = false; // the oldest commit could not be determined; fall back to the creation date
     try {
       const page1 = await get(`${base}/commits?per_page=1&sha=${branch}`);
+      const head = page1.body[0];
       const last = lastPage(page1.link);
-      if (last && last > 1) {
+      if (!head) {
+        // no commits on the branch
+      } else if (last && last > 1) {
         count = last;
-        first = (await get(`${base}/commits?per_page=1&sha=${branch}&page=${last}`)).body[0];
+        first = (await get(`${base}/commits?per_page=1&sha=${encodeURIComponent(head.sha)}&page=${last}`)).body[0];
+        if (!first) incomplete = true;
+      } else if (hasRel(page1.link, 'next')) {
+        incomplete = true; // more pages but no rel="last": the count is unknown
       } else {
-        count = page1.body.length;
-        first = page1.body[0];
+        count = 1;
+        first = head;
       }
     } catch (e) {
-      if (e.status >= 500) timedOut = true; // fall back to the GitHub creation date
+      if (e.status >= 500) incomplete = true;
       else if (e.status !== 409) throw e; // 409 = repository is empty
     }
     const result = {
@@ -152,8 +179,8 @@ const RepoAge = (() => {
       pushedAt: info.pushed_at || null,
       defaultBranch: info.default_branch || null,
       commitCount: count,
-      empty: !first && !timedOut,
-      timedOut,
+      empty: !first && !incomplete,
+      incomplete,
       firstCommit: null,
     };
     if (first) {
@@ -172,33 +199,84 @@ const RepoAge = (() => {
     return result;
   }
 
-  /** Cached lookup. `platform` provides get(key), set(key, value) and token(). */
+  /** Short non-reversible tag of the token, so cached results never cross token changes. */
+  function tokenTag(token) {
+    if (!token) return 'anon';
+    let h = 2166136261;
+    for (let i = 0; i < token.length; i++) h = Math.imul(h ^ token.charCodeAt(i), 16777619) >>> 0;
+    return 't' + h.toString(36);
+  }
+
+  const safeGet = async (platform, key) => { try { return await platform.get(key); } catch { return undefined; } };
+  const safeSet = async (platform, key, value) => { try { await platform.set(key, value); } catch { /* cache is best effort */ } };
+
+  function cachedError(hit) {
+    const e = new Error(hit.error || 'rate-limited');
+    e.cached = true;
+    e.status = hit.status;
+    e.rateLimited = !!hit.rateLimited;
+    e.retryAt = hit.retryAt;
+    return e;
+  }
+
+  /**
+   * Cached lookup. `platform` provides get(key), set(key, value) and token().
+   * Results are cached per token for a week (an hour for empty repositories, ten minutes for
+   * incomplete lookups and 404s). A rate limit pauses all lookups for that token until it resets.
+   */
   async function lookup(owner, repo, platform, { now = Date.now(), fetchImpl } = {}) {
-    const key = CACHE_PREFIX + `${owner}/${repo}`.toLowerCase();
-    const hit = await platform.get(key);
+    const token = (await platform.token()) || '';
+    const tag = tokenTag(token);
+    const key = `${CACHE_PREFIX}${tag}:${owner}/${repo}`.toLowerCase();
+    const rateKey = `${RATE_PREFIX}${tag}`;
+    const hit = await safeGet(platform, key);
     if (hit && hit.expires > now) {
-      if (hit.error) { const e = new Error(hit.error); e.cached = true; e.rateLimited = hit.rateLimited; e.status = hit.status; throw e; }
+      if (hit.error) throw cachedError(hit);
       return hit.data;
     }
-    const token = await platform.token();
+    const limited = await safeGet(platform, rateKey);
+    if (limited && limited.expires > now) throw cachedError({ ...limited, rateLimited: true });
     try {
       const data = await fetchAge(owner, repo, { token, fetchImpl: fetchImpl || platform.fetch || fetch });
-      await platform.set(key, { data, expires: now + (data.timedOut ? ERROR_CACHE_MS : CACHE_MS) });
+      const ttl = data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS;
+      await safeSet(platform, key, { data, expires: now + ttl });
       return data;
     } catch (e) {
-      if (e.status === 404 || e.rateLimited) {
-        await platform.set(key, { error: e.message, status: e.status, rateLimited: !!e.rateLimited, expires: now + ERROR_CACHE_MS });
+      if (e.rateLimited) {
+        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || now + 60000 });
+      } else if (e.status === 404) {
+        await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
       throw e;
     }
   }
 
+  /** Deletes expired cache entries, at most once a day. Needs platform.keys() and platform.remove(keys). */
+  async function prune(platform, now = Date.now()) {
+    if (!platform.keys || !platform.remove) return 0;
+    try {
+      const last = await platform.get(PRUNE_KEY);
+      if (last && now - last < 86400000) return 0;
+      const stale = [];
+      for (const k of await platform.keys()) {
+        if (!k.startsWith(CACHE_PREFIX) && !k.startsWith(RATE_PREFIX)) continue;
+        const v = await platform.get(k);
+        if (!v || !(v.expires > now)) stale.push(k);
+      }
+      if (stale.length) await platform.remove(stale);
+      await platform.set(PRUNE_KEY, now);
+      return stale.length;
+    } catch {
+      return 0;
+    }
+  }
+
   /** Builds badge text, tooltip and link for a lookup result. */
   function describe(data, now = new Date()) {
-    if (data.timedOut && data.createdAt) {
+    if (data.incomplete && data.createdAt) {
       return {
         text: `${formatAge(data.createdAt, now)} on GitHub`,
-        title: [`GitHub timed out looking up the oldest commit${data.commitCount ? ` of ${data.commitCount.toLocaleString('en-US')}` : ''}; it will be retried on a later visit.`,
+        title: [`GitHub could not return the oldest commit${data.commitCount ? ` of ${data.commitCount.toLocaleString('en-US')}` : ''} right now; it is retried on a later visit.`,
           `On GitHub since: ${ymd(data.createdAt)}. The commit history may be older.`].join('\n'),
         href: null,
       };
@@ -209,13 +287,13 @@ const RepoAge = (() => {
     const fc = data.firstCommit;
     const lines = [
       `Age from oldest commit: ${formatAge(fc.date, now)}`,
-      `Oldest commit: ${ymd(fc.date)}  ${fc.sha.slice(0, 7)}  "${fc.message}"`,
+      `Oldest commit on ${data.defaultBranch || 'the default branch'}: ${ymd(fc.date)}  ${fc.sha.slice(0, 7)}  "${fc.message}"`,
     ];
     let imported = false;
     if (data.createdAt) {
       lines.push(`On GitHub since: ${ymd(data.createdAt)} (${formatAge(data.createdAt, now)})`);
       imported = new Date(data.createdAt) - new Date(fc.date) > 30 * 86400000;
-      if (imported) lines.push('History predates the GitHub repo: it was imported or pushed later.');
+      if (imported) lines.push('The history is older than the GitHub repository (imported, moved or backdated).');
     }
     if (data.pushedAt) lines.push(`Last push: ${ymd(data.pushedAt)}`);
     if (data.commitCount) lines.push(`Commits on ${data.defaultBranch || 'default branch'}: ${data.commitCount.toLocaleString('en-US')}`);
@@ -288,13 +366,15 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
   function start(platform, win = window) {
     const doc = win.document;
     let current = null; // repo key whose lookup is running or done
+    let gen = 0; // bumps on every navigation, so a late answer for an earlier visit is dropped
     let state = null;
     let timer = null;
+    let firstPending = 0;
 
     async function update() {
       const parsed = parseRepo(win.location.pathname);
       const badge = doc.getElementById(BADGE_ID);
-      if (!parsed) { if (badge) badge.remove(); current = null; return; }
+      if (!parsed) { if (badge) badge.remove(); current = null; gen += 1; return; }
       const key = `${parsed.owner}/${parsed.repo}`.toLowerCase();
       const repoPath = `/${parsed.owner}/${parsed.repo}`;
       // Only show on pages with a repository header or crumb, not on user profile tabs or 404s.
@@ -305,53 +385,80 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
         return;
       }
       current = key;
+      const mine = ++gen;
       state = { text: 'checking age…', title: 'Repo Age is looking up the oldest commit.' };
       render(doc, key, state, repoPath);
+      let next;
       try {
-        const data = await lookup(parsed.owner, parsed.repo, platform);
-        if (current !== key) return;
-        state = describe(data);
+        next = describe(await lookup(parsed.owner, parsed.repo, platform));
       } catch (e) {
-        if (current !== key) return;
+        if (mine !== gen) return;
         if (e.status === 404) { state = null; const b = doc.getElementById(BADGE_ID); if (b) b.remove(); return; }
-        state = e.rateLimited
-          ? { text: 'age: rate-limited', title: 'GitHub API rate limit reached (60 lookups per hour without a token). Add a GitHub token in the Repo Age options to raise it to 5,000.' }
+        const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+        next = e.rateLimited
+          ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim() }
           : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).` };
       }
+      if (mine !== gen) return;
+      state = next;
       render(doc, key, state, repoPath);
     }
 
-    const schedule = () => { clearTimeout(timer); timer = setTimeout(update, 250); };
+    // Debounce DOM churn, but never wait more than a second while the page keeps mutating.
+    const schedule = () => {
+      const t = Date.now();
+      if (!timer) firstPending = t;
+      clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; update(); }, t - firstPending > 1000 ? 0 : 250);
+    };
     new MutationObserver(schedule).observe(doc.documentElement, { childList: true, subtree: true });
     for (const ev of ['turbo:load', 'turbo:render', 'pjax:end', 'popstate']) win.addEventListener(ev, schedule);
     schedule();
+    prune(platform);
   }
 
-  return { parseRepo, lastPage, formatAge, fetchAge, lookup, describe, start, BADGE_ID };
+  return { parseRepo, lastPage, formatAge, fetchAge, lookup, prune, tokenTag, describe, start, BADGE_ID, CACHE_PREFIX };
 })();
 
 
-// Userscript platform: GM storage when the manager grants it, localStorage otherwise.
+// Userscript platform: the manager's isolated storage (GM.* or GM_*). Without it, results are cached in
+// memory for the current page only and token support is off: nothing goes into github.com's localStorage.
 (() => {
-  const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
-  const read = (key) => {
-    if (hasGM) return GM_getValue(key);
-    try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : undefined; } catch { return undefined; }
-  };
-  const write = (key, value) => {
-    if (hasGM) return GM_setValue(key, value);
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage full or blocked */ }
-  };
-  const platform = {
-    get: async (key) => read(key),
-    set: async (key, value) => write(key, value),
-    token: async () => read('repo-age:token') || '',
-  };
-  if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('Set GitHub token (optional)', () => {
-      const t = prompt('GitHub token for Repo Age (raises the API limit from 60 to 5,000 lookups per hour; no scopes needed). Leave empty to remove it.', read('repo-age:token') || '');
-      if (t !== null) write('repo-age:token', t.trim());
-    });
+  const gm4 = typeof GM !== 'undefined' && GM && typeof GM.getValue === 'function' ? GM : null;
+  const gm3 = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
+  const memory = new Map();
+  let platform;
+  if (gm4 || gm3) {
+    const get = async (k) => (gm4 ? gm4.getValue(k) : GM_getValue(k));
+    const set = async (k, v) => (gm4 ? gm4.setValue(k, v) : GM_setValue(k, v));
+    const del = async (k) => (gm4 && gm4.deleteValue ? gm4.deleteValue(k) : typeof GM_deleteValue === 'function' ? GM_deleteValue(k) : undefined);
+    const list = async () => (gm4 && gm4.listValues ? gm4.listValues() : typeof GM_listValues === 'function' ? GM_listValues() : []);
+    platform = {
+      get, set,
+      keys: list,
+      remove: async (keys) => { for (const k of keys) await del(k); },
+      token: async () => (await get('repo-age:token')) || '',
+      tokenHelp: 'Set a GitHub token from the userscript manager menu (Repo Age › Set GitHub token) to raise it to 5,000 an hour.',
+    };
+    const register = gm4 && gm4.registerMenuCommand ? gm4.registerMenuCommand.bind(gm4) : typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : null;
+    if (register) {
+      register('Set GitHub token (optional)', async () => {
+        const has = !!(await get('repo-age:token'));
+        const t = prompt(`Paste a GitHub token (no scopes needed). It raises the API limit from 60 to 5,000 requests an hour and is sent only to api.github.com.${has ? '\n\nA token is saved. Leave this empty to remove it.' : ''}`, '');
+        if (t === null) return;
+        await set('repo-age:token', t.trim());
+        // drop cached results from the previous token
+        const keys = (await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token');
+        await platform.remove(keys);
+      });
+    }
+  } else {
+    platform = {
+      get: async (k) => memory.get(k),
+      set: async (k, v) => { memory.set(k, v); },
+      token: async () => '',
+      tokenHelp: 'Your userscript manager gives this script no storage, so a token cannot be saved.',
+    };
   }
   RepoAge.start(platform);
 })();
