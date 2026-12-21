@@ -1,0 +1,37 @@
+name: Bug report
+description: Something shows the wrong age, no badge, or breaks a page
+labels: [bug]
+body:
+  - type: input
+    id: repo
+    attributes:
+      label: Repository URL
+      description: The GitHub page where it happened
+      placeholder: https://github.com/owner/repo
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Paste the badge text and its tooltip if there is one.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where are you using Repo Age?
+      options: [Chrome / Edge / Brave extension, Firefox add-on, Safari (macOS), Userscript]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Repo Age version and browser version
+  - type: checkboxes
+    id: token
+    attributes:
+      label: Setup
+      options:
+        - label: I set a GitHub token
+        - label: I was signed in to GitHub

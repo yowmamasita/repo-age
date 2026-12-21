@@ -287,3 +287,18 @@ test('invalid creation and push dates are dropped instead of throwing', async ()
   assert.equal(d.pushedAt, null);
   assert.doesNotThrow(() => RepoAge.describe(d));
 });
+
+test('commitRate gives a factual pace', () => {
+  const now = new Date('2026-12-21T00:00:00Z');
+  assert.equal(RepoAge.commitRate(1763, '2026-07-28T12:10:12Z', now), '12 commits/day');
+  assert.equal(RepoAge.commitRate(30, '2026-12-01T00:00:00Z', now), '1.5 commits/day');
+  assert.equal(RepoAge.commitRate(10, '2025-12-21T00:00:00Z', now), '0.2 commits/week');
+  assert.equal(RepoAge.commitRate(1, '2020-01-01T00:00:00Z', now), null);
+  assert.equal(RepoAge.commitRate(50, '2026-12-20T12:00:00Z', now), null); // under a day
+});
+
+test('the tooltip shows the pace', async () => {
+  const d = { fullName: 'o/r', createdAt: '2026-07-28T11:59:10Z', defaultBranch: 'main', commitCount: 1763,
+    firstCommit: { sha: '0d30e3e', date: '2026-07-28T12:10:12Z', message: 'm', url: 'u' } };
+  assert.match(RepoAge.describe(d, new Date('2026-12-21T00:00:00Z')).title, /Pace since the oldest commit: 12 commits\/day/);
+});

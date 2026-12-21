@@ -1,0 +1,22 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Generated files are up to date
+        run: |
+          npm run build
+          git diff --exit-code -- extension userscript
+      - name: Firefox add-on lint
+        run: npx --yes web-ext@8 lint --source-dir dist/firefox --self-hosted=false --warnings-as-errors

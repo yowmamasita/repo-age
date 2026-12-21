@@ -254,6 +254,16 @@ const RepoAge = (() => {
     }
   }
 
+  /** Average commits per day (or per week when slower) between the oldest commit and now, e.g. "12.4 commits/day". */
+  function commitRate(count, since, now = new Date()) {
+    const days = (new Date(now) - new Date(since)) / 86400000;
+    if (!(count > 1) || !(days >= 1)) return null;
+    const perDay = count / days;
+    if (perDay >= 1) return `${perDay >= 10 ? Math.round(perDay) : perDay.toFixed(1)} commits/day`;
+    const perWeek = perDay * 7;
+    return `${perWeek >= 10 ? Math.round(perWeek) : perWeek.toFixed(1)} commits/week`;
+  }
+
   /** Builds badge text, tooltip and link for a lookup result. */
   function describe(data, now = new Date()) {
     if (data.incomplete && data.createdAt) {
@@ -279,7 +289,11 @@ const RepoAge = (() => {
       if (imported) lines.push('The history is older than the GitHub repository (imported, moved or backdated).');
     }
     if (data.pushedAt) lines.push(`Last push: ${ymd(data.pushedAt)}`);
-    if (data.commitCount) lines.push(`Commits on ${data.defaultBranch || 'default branch'}: ${data.commitCount.toLocaleString('en-US')}`);
+    if (data.commitCount) {
+      lines.push(`Commits on ${data.defaultBranch || 'default branch'}: ${data.commitCount.toLocaleString('en-US')}`);
+      const rate = commitRate(data.commitCount, fc.date, now);
+      if (rate) lines.push(`Pace since the oldest commit: ${rate}`);
+    }
     lines.push('Click to open the oldest commit.');
     return { text: `${formatAge(fc.date, now)} old`, title: lines.join('\n'), href: fc.url, imported };
   }
@@ -400,7 +414,7 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     prune(platform);
   }
 
-  return { parseRepo, lastPage, formatAge, fetchAge, lookup, prune, tokenTag, describe, start, BADGE_ID, CACHE_PREFIX };
+  return { parseRepo, lastPage, formatAge, commitRate, fetchAge, lookup, prune, tokenTag, describe, start, BADGE_ID, CACHE_PREFIX };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = RepoAge;
