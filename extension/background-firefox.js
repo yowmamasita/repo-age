@@ -1,21 +1,32 @@
 // Firefox only. The token is handed to content scripts only while the optional "authentication information"
-// data consent is granted (checked on every request), and forgotten with every cached result when it is withdrawn.
+// data consent is granted (checked on every request). Cache writes and consent cleanup run one at a time, so a
+// result looked up with a token can't be saved after consent was withdrawn and its data deleted.
 const CONSENT = { data_collection: ['authenticationInfo'] };
-
-async function forget() {
-  const keys = Object.keys(await browser.storage.local.get(null)).filter((k) => k === 'token' || k.startsWith('repo-age:'));
-  await browser.storage.local.remove(keys);
-}
+let chain = Promise.resolve();
+const serial = (fn) => { const run = chain.then(fn, fn); chain = run.catch(() => {}); return run; };
+const granted = () => browser.permissions.contains(CONSENT).catch(() => false);
+// Cache and pause keys carry the token's tag; 'anon' means no token was used.
+const usesToken = (key) => { const m = /^repo-age:(?:v\d+|ratelimit):([^:]+)/.exec(key); return !!m && m[1] !== 'anon'; };
 
 browser.runtime.onMessage.addListener((msg, sender) => {
-  if (!msg || msg.type !== 'repo-age:token' || sender.id !== browser.runtime.id) return undefined;
-  return (async () => {
-    const granted = await browser.permissions.contains(CONSENT).catch(() => false);
-    if (!granted) return { token: '' };
-    return { token: (await browser.storage.local.get('token')).token || '' };
-  })();
+  if (!msg || sender.id !== browser.runtime.id) return undefined;
+  if (msg.type === 'repo-age:token') {
+    return (async () => ((await granted()) ? { token: (await browser.storage.local.get('token')).token || '' } : { token: '' }))();
+  }
+  if (msg.type === 'repo-age:set' && typeof msg.key === 'string' && msg.key.startsWith('repo-age:')) {
+    return serial(async () => {
+      if (usesToken(msg.key) && !(await granted())) return { saved: false };
+      await browser.storage.local.set({ [msg.key]: msg.value });
+      return { saved: true };
+    });
+  }
+  return undefined;
 });
 
-browser.permissions.onRemoved.addListener(async (removed) => {
-  if ((removed.data_collection || []).includes('authenticationInfo')) await forget();
+browser.permissions.onRemoved.addListener((removed) => {
+  if (!(removed.data_collection || []).includes('authenticationInfo')) return;
+  serial(async () => {
+    const keys = Object.keys(await browser.storage.local.get(null)).filter((k) => k === 'token' || k.startsWith('repo-age:'));
+    await browser.storage.local.remove(keys);
+  });
 });

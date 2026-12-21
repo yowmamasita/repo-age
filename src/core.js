@@ -98,6 +98,8 @@ const RepoAge = (() => {
     const headers = { Accept: 'application/vnd.github+json' };
     if (token) headers.Authorization = `Bearer ${token}`;
     const send = async () => {
+      // The guard throws a rate-limit error while another lookup's pause is active, and returns false when
+      // the token changed.
       if (stillValid && !(await stillValid())) throw tokenChangedError();
       return fetchImpl(url, { headers, credentials: 'omit' });
     };
@@ -227,6 +229,8 @@ const RepoAge = (() => {
    */
   async function lookup(owner, repo, platform, { now = Date.now(), fetchImpl, retried = false, retryDelays } = {}) {
     const token = (await platform.token()) || '';
+    const started = Date.now();
+    const clock = () => now + (Date.now() - started); // the caller's clock, advancing in real time
     const tag = tokenTag(token);
     const key = `${CACHE_PREFIX}${tag}:${owner}/${repo}`.toLowerCase();
     const rateKey = `${RATE_PREFIX}${tag}`;
@@ -240,7 +244,11 @@ const RepoAge = (() => {
     try {
       // The token is checked again before every request and before caching, so a token removed or
       // replaced mid-lookup (or Firefox data consent withdrawn) is never used or cached under the old key.
-      const stillValid = async () => ((await platform.token()) || '') === token;
+      const stillValid = async () => {
+        const pause = await safeGet(platform, rateKey);
+        if (pause && pause.expires > clock()) throw cachedError({ ...pause, rateLimited: true });
+        return ((await platform.token()) || '') === token;
+      };
       const data = await fetchAge(owner, repo, { token, fetchImpl: fetchImpl || platform.fetch || fetch, stillValid, now, retryDelays });
       if (!(await stillValid())) throw tokenChangedError();
       const ttl = data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS;
@@ -249,9 +257,12 @@ const RepoAge = (() => {
     } catch (e) {
       if (e.tokenChanged && !retried) return lookup(owner, repo, platform, { now, fetchImpl, retried: true, retryDelays });
       // Errors are only remembered under the token they were produced with.
-      const valid = !e.tokenChanged && ((await platform.token()) || '') === token;
+      const valid = !e.tokenChanged && !e.cached && ((await platform.token()) || '') === token;
       if (valid && e.rateLimited) {
-        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || Date.now() + 60000 });
+        // Keep the later of an existing pause and this one, so parallel lookups never shorten it.
+        const existing = await safeGet(platform, rateKey);
+        const expires = Math.max(e.retryAt || clock() + 60000, existing && existing.expires > clock() ? existing.expires : 0);
+        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: expires, expires });
       } else if (valid && e.status === 404) {
         await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
@@ -387,7 +398,9 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     badge.replaceChildren(icon(doc), doc.createTextNode(state.text));
     badge.title = state.title || '';
     // Keep "Checked … ago" honest in a tab that stays open: rebuild the tooltip when the pointer arrives.
-    badge.onmouseenter = state.data ? () => { badge.title = describe(state.data).title; } : null;
+    badge.onmouseenter = state.data
+      ? () => { const d = describe(state.data); badge.title = d.title; badge.lastChild.textContent = d.text; }
+      : null;
     if (state.href) badge.href = state.href; else badge.removeAttribute('href');
     const anchor = anchorFor(doc, repoPath);
     if (anchor && anchor.nextSibling !== badge) anchor.insertAdjacentElement('afterend', badge);
@@ -402,6 +415,7 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     let state = null;
     let timer = null;
     let firstPending = 0;
+    let expiryTimer = null;
 
     async function update() {
       const parsed = parseRepo(win.location.pathname);
@@ -413,6 +427,7 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       const anchor = anchorFor(doc, repoPath);
       if (!anchor) { if (badge) badge.remove(); return; }
       if (key === current && !(state && state.expires && Date.now() > state.expires)) {
+        if (state && state.hidden) { if (badge) badge.remove(); return; }
         if (state && (!badge || badge.dataset.repo !== key || badge.previousElementSibling !== anchor)) render(doc, key, state, repoPath);
         return;
       }
@@ -428,7 +443,12 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
         next = { ...describe(data), data, expires: fetched + (data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS) };
       } catch (e) {
         if (mine !== gen) return;
-        if (e.status === 404) { state = null; const b = doc.getElementById(BADGE_ID); if (b) b.remove(); return; }
+        if (e.status === 404) {
+          // Not found (or private without a token): hide, and look again after ten minutes or a token change.
+          state = { hidden: true, expires: Date.now() + ERROR_CACHE_MS };
+          const b = doc.getElementById(BADGE_ID); if (b) b.remove();
+          return;
+        }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
         next = e.rateLimited
           ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim(),
@@ -438,6 +458,9 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       if (mine !== gen) return;
       state = next;
       render(doc, key, state, repoPath);
+      // An idle tab gets no DOM events: wake up when the result expires so it is looked up again.
+      clearTimeout(expiryTimer);
+      if (state.expires) expiryTimer = setTimeout(schedule, Math.max(1000, state.expires - Date.now() + 1000));
     }
 
     // Debounce DOM churn, but never wait more than a second while the page keeps mutating.
@@ -449,6 +472,8 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     };
     new MutationObserver(schedule).observe(doc.documentElement, { childList: true, subtree: true });
     for (const ev of ['turbo:load', 'turbo:render', 'pjax:end', 'popstate']) win.addEventListener(ev, schedule);
+    // A new or removed token changes what can be seen (private repositories, rate limits): start over.
+    if (platform.onTokenChange) platform.onTokenChange(() => { current = null; state = null; schedule(); });
     schedule();
     prune(platform);
   }

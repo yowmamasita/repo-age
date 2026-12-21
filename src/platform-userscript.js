@@ -25,6 +25,10 @@
   const platform = isPrivate
     ? { ...inMemory }
     : { get, set, keys: list, remove: removeAll };
+  if (isPrivate) {
+    // This window writes nothing. Clear results an earlier version stored, keeping only the token.
+    list().then((keys) => removeAll(keys.filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token'))).catch(() => {});
+  }
   platform.token = async () => (await get('repo-age:token')) || '';
 
   // The token menu works in every window: saving a token is the user's own action and records no browsing.

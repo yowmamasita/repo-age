@@ -69,6 +69,8 @@ execFileSync('zip', ['-qrX', join(dist, `repo-age-${version}-chrome.zip`), ...fi
 const ff = join(dist, 'firefox');
 mkdirSync(ff);
 for (const f of [...files, 'background-firefox.js']) cpSync(join(root, 'extension', f), join(ff, f), { recursive: true });
+// The Firefox bundle knows it is the Firefox bundle: its token and cache writes go through the background page.
+writeFileSync(join(ff, 'content.js'), 'var REPO_AGE_FIREFOX = true;\n' + read('extension/content.js'));
 writeFileSync(join(ff, 'manifest.json'), JSON.stringify(firefox, null, 2) + '\n');
 execFileSync('zip', ['-qrX', join(dist, `repo-age-${version}-firefox.zip`), ...files, 'background-firefox.js'], { cwd: ff });
 execFileSync('zip', ['-qrX', join(dist, `repo-age-${version}-source.zip`), 'src', 'scripts', 'extension/manifest.template.json',

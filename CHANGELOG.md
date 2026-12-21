@@ -5,6 +5,8 @@
 - Tooltip shows the average pace since the oldest commit (commits per day or week) and when the numbers were checked.
 - Results are cached for a day instead of a week, so commit count, pace and last push stay current.
 - Firefox: the token is handed out only while data consent is granted, checked before every request; a token removed or replaced mid-lookup is never used again, and nothing is cached under it.
+- Firefox: cache writes go through the background page and are refused for token-based results once consent is withdrawn; a failed consent check means no token.
+- Parallel lookups honour a shared rate-limit pause and never shorten it; a not-found repository is looked up again after ten minutes or a token change.
 - Results from older versions are discarded on upgrade; a long-open tab looks the repository up again once its result expires, and the tooltip's "checked" time stays current.
 - Userscript: writes nothing in private windows, or when the manager doesn't say whether the window is private; only mentions the token menu when the manager has one.
 - A secondary GitHub rate limit without `Retry-After` pauses for a minute from the moment it is reported, instead of using the primary reset time.
