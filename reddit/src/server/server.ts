@@ -14,6 +14,7 @@ import type {
 } from '@devvit/web/shared'
 import {
   type AppComment,
+  type Check,
   type Deps,
   handleDelete,
   handleEdit,
@@ -71,12 +72,10 @@ async function readPost(id: string): Promise<ReadResult> {
   try {
     p = await reddit.getPostById(id as `t3_${string}`)
   } catch (err) {
-    return /\b404\b|not\s*found/i.test(String(err))
-      ? {status: 'gone'}
-      : {status: 'error'}
+    return /\b404\b/.test(String(err)) ? {status: 'gone'} : {status: 'error'}
   }
-  if (p.removedByCategory === 'deleted' || p.authorName === '[deleted]')
-    return {status: 'gone'}
+  // Only the post's own deletion counts; a deleted author account leaves the post up.
+  if (p.removedByCategory === 'deleted') return {status: 'gone'}
   const own = `https://www.reddit.com${p.permalink}`
   return {
     status: 'ok',
@@ -211,27 +210,29 @@ async function deps(): Promise<Deps> {
       }),
     readPost,
     appComments: async postId => {
-      const all = await reddit
-        .getComments({
-          postId: postId as `t3_${string}`,
-          depth: 1,
-          limit: 1000,
-          pageSize: 100,
-        })
-        .all()
-      return all
-        .filter(
-          c =>
-            c.parentId === postId &&
-            c.authorName.toLowerCase() === appName.toLowerCase(),
-        )
-        .map(
-          (c): AppComment => ({
-            id: c.id,
-            body: c.body,
-            createdAt: c.createdAt.getTime(),
-          }),
-        )
+      const listing = reddit.getComments({
+        postId: postId as `t3_${string}`,
+        depth: 1,
+        limit: 5000,
+        pageSize: 100,
+      })
+      const all = await listing.all()
+      return {
+        comments: all
+          .filter(
+            c =>
+              c.parentId === postId &&
+              c.authorName.toLowerCase() === appName.toLowerCase(),
+          )
+          .map(
+            (c): AppComment => ({
+              id: c.id,
+              body: c.body,
+              createdAt: c.createdAt.getTime(),
+            }),
+          ),
+        complete: !listing.hasMore,
+      }
     },
     comment: async (postId, text) => {
       const c = await reddit.submitComment({id: postId as `t3_${string}`, text})
@@ -241,24 +242,75 @@ async function deps(): Promise<Deps> {
       const c = await reddit.getCommentById(commentId as `t1_${string}`)
       await c.delete()
     },
-    queueCheck: async postId => {
-      await redis.hSet('checks', {[postId]: String(Date.now())})
+    queueCheck: async (postId, opts = {}) => {
+      const old = parseCheck(await redis.hGet('checks', postId))
+      const gen = randomUUID()
+      const next: Check = {
+        since: old?.since ?? Date.now(),
+        deleted: !!(old?.deleted || opts.deleted),
+        holdUntil: Math.max(old?.holdUntil ?? 0, opts.holdUntil ?? 0),
+        gen,
+        tried: old?.tried ?? 0,
+      }
+      await redis.hSet('checks', {[postId]: JSON.stringify(next)})
+      return gen
+    },
+    getCheck: async postId => parseCheck(await redis.hGet('checks', postId)),
+    finishCheck: async (postId, gen) => {
+      // Remove only the generation that was checked: a re-queue in between (a new edit or delete) survives.
+      const tx = await redis.watch('checks')
+      const cur = parseCheck(await redis.hGet('checks', postId))
+      if (cur?.gen !== gen) {
+        await tx.unwatch()
+        return
+      }
+      await tx.multi()
+      await tx.hDel('checks', [postId])
+      await tx.exec()
     },
     dropCheck: async postId => {
       await redis.hDel('checks', [postId])
     },
-    pendingChecks: async () =>
-      Object.fromEntries(
-        Object.entries((await redis.hGetAll('checks')) ?? {}).map(([k, v]) => [
-          k,
-          Number(v) || 0,
-        ]),
-      ),
+    markTried: async postId => {
+      const cur = parseCheck(await redis.hGet('checks', postId))
+      if (cur)
+        await redis.hSet('checks', {
+          [postId]: JSON.stringify({...cur, tried: Date.now()}),
+        })
+    },
+    pendingChecks: async () => {
+      const out: Record<string, Check> = {}
+      for (const [k, v] of Object.entries(
+        (await redis.hGetAll('checks')) ?? {},
+      )) {
+        const c = parseCheck(v)
+        if (c) out[k] = c
+      }
+      return out
+    },
     appName,
     autoReply: (await settings.get<boolean>('autoReply')) ?? true,
     dailyCap: typeof cap === 'number' && cap >= 1 && cap <= 50 ? cap : 10,
     now: () => Date.now(),
     log: msg => console.log(msg),
+  }
+}
+
+function parseCheck(raw: string | undefined): Check | undefined {
+  if (!raw) return undefined
+  try {
+    const c = JSON.parse(raw) as Partial<Check>
+    return typeof c.since === 'number' && typeof c.gen === 'string'
+      ? {
+          since: c.since,
+          deleted: !!c.deleted,
+          holdUntil: Number(c.holdUntil) || 0,
+          gen: c.gen,
+          tried: Number(c.tried) || 0,
+        }
+      : undefined
+  } catch {
+    return undefined
   }
 }
 

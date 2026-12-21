@@ -3,6 +3,8 @@ import {test} from 'node:test'
 import {
   type AppComment,
   CHECK_GIVE_UP_DAYS,
+  CHECKS_PER_RUN,
+  type Check,
   type Deps,
   extractRepos,
   formatComment,
@@ -43,7 +45,9 @@ function fake(over: Partial<Deps> = {}) {
   const store = new Map<string, string>()
   const posts = new Map<string, Post | 'gone' | 'error'>([['t3_abc', post()]])
   const comments: (AppComment & {postId: string; deleted?: boolean})[] = []
-  const checks = new Map<string, number>()
+  const checks = new Map<string, Check>()
+  const listingComplete = {value: true}
+  let gens = 0
   const logs: string[] = []
   let n = 0
   let clock = NOW
@@ -72,10 +76,12 @@ function fake(over: Partial<Deps> = {}) {
       if (!p || p === 'gone') return {status: 'gone'}
       return {status: 'ok', post: p}
     },
-    appComments: async postId =>
-      comments
+    appComments: async postId => ({
+      comments: comments
         .filter(c => c.postId === postId && !c.deleted)
         .map(({id, body, createdAt}) => ({id, body, createdAt})),
+      complete: listingComplete.value,
+    }),
     comment: async (postId, text) => {
       n += 1
       clock += 1
@@ -87,11 +93,28 @@ function fake(over: Partial<Deps> = {}) {
       const c = comments.find(x => x.id === id)
       if (c) c.deleted = true
     },
-    queueCheck: async postId => {
-      checks.set(postId, NOW)
+    queueCheck: async (postId, opts = {}) => {
+      const old = checks.get(postId)
+      const gen = `g${++gens}`
+      checks.set(postId, {
+        since: old?.since ?? deps.now(),
+        deleted: !!(old?.deleted || opts.deleted),
+        holdUntil: Math.max(old?.holdUntil ?? 0, opts.holdUntil ?? 0),
+        gen,
+        tried: old?.tried ?? 0,
+      })
+      return gen
+    },
+    getCheck: async postId => checks.get(postId),
+    finishCheck: async (postId, gen) => {
+      if (checks.get(postId)?.gen === gen) checks.delete(postId)
     },
     dropCheck: async postId => {
       checks.delete(postId)
+    },
+    markTried: async postId => {
+      const c = checks.get(postId)
+      if (c) checks.set(postId, {...c, tried: deps.now()})
     },
     pendingChecks: async () => Object.fromEntries(checks),
     appName: 'repo-age',
@@ -103,7 +126,7 @@ function fake(over: Partial<Deps> = {}) {
   }
   const live = (postId = 't3_abc') =>
     comments.filter(c => c.postId === postId && !c.deleted)
-  return {deps, store, posts, comments, checks, logs, live}
+  return {deps, store, posts, comments, checks, logs, live, listingComplete}
 }
 
 test('extractRepos: link destinations and bare URLs on github.com only, outside code', () => {
@@ -391,22 +414,22 @@ test('when Reddit cannot confirm, the check stays queued (event redelivery + hou
   f.posts.set('t3_abc', 'gone')
   assert.equal(
     await runChecks(f.deps),
-    '1 checked, 0 still pending, 0 given up',
+    '1 checked, 0 failed, 0 given up, 0 waiting',
   )
   assert.equal(f.live().length, 0)
   assert.equal(f.checks.size, 0)
 
   const g = fake()
   g.posts.set('t3_abc', 'error')
-  g.checks.set('t3_abc', NOW)
+  await g.deps.queueCheck('t3_abc')
   assert.equal(
     await runChecks(g.deps),
-    '0 checked, 1 still pending, 0 given up',
+    '0 checked, 1 failed, 0 given up, 0 waiting',
   )
   g.deps.now = () => NOW + (CHECK_GIVE_UP_DAYS + 1) * 86400_000
   assert.equal(
     await runChecks(g.deps),
-    '0 checked, 0 still pending, 1 given up',
+    '0 checked, 0 failed, 1 given up, 0 waiting',
   )
 })
 
@@ -422,7 +445,7 @@ test('a deletion that fails is retried by the next check', async () => {
   f.deps.deleteComment = del
   assert.equal(
     await runChecks(f.deps),
-    '1 checked, 0 still pending, 0 given up',
+    '1 checked, 0 failed, 0 given up, 0 waiting',
   )
   assert.equal(f.live().length, 0)
 })
@@ -499,4 +522,116 @@ test('unused reference definitions are not links', () => {
 test('validateCap', () => {
   assert.equal(validateCap(10), undefined)
   for (const bad of [0, 51, 2.5, '10', undefined]) assert.ok(validateCap(bad))
+})
+
+test('a removed post (moderators, spam) loses its reply too', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  f.posts.set('t3_abc', post({removed: true}))
+  assert.equal(await handleDelete('t3_abc', f.deps), 'removed 1 reply')
+  assert.equal(f.live().length, 0)
+})
+
+test('a deletion check keeps its intent even if Reddit still shows the post', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  // the delete event arrived, but reading the post still returns it (eventual consistency)
+  assert.equal(await handleDelete('t3_abc', f.deps), 'removed 1 reply')
+  assert.equal(f.live().length, 0)
+})
+
+test('a send that times out and appears only later is still caught while the hold lasts', async () => {
+  const f = fake()
+  let late: (() => Promise<void>) | undefined
+  f.deps.comment = async (postId, text) => {
+    late = async () => {
+      ;(await f.deps.comment) === undefined ? undefined : undefined
+      f.comments.push({id: 't1_late', postId, body: text, createdAt: NOW + 5})
+    }
+    throw new Error('timeout')
+  }
+  assert.equal(
+    await handlePost(post(), f.deps),
+    'comment failed; replies match the post',
+  )
+  assert.ok(f.checks.has('t3_abc'))
+  await late?.() // the reply shows up after the first check
+  f.posts.set('t3_abc', 'gone') // and the post gets deleted
+  assert.match(await runChecks(f.deps), /^1 checked/)
+  assert.equal(f.live().length, 0)
+})
+
+test('finishing an older check never removes a newer one', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  const gen = await f.deps.queueCheck('t3_abc')
+  const newer = await f.deps.queueCheck('t3_abc', {deleted: true}) // a delete arrives meanwhile
+  await f.deps.finishCheck('t3_abc', gen)
+  assert.equal(f.checks.get('t3_abc')?.gen, newer)
+  assert.equal(f.checks.get('t3_abc')?.deleted, true)
+})
+
+test('a cut-short comment listing keeps the check queued and blocks a new reply', async () => {
+  const f = fake()
+  f.listingComplete.value = false
+  assert.equal(
+    await handlePost(post(), f.deps),
+    'could not check for an existing reply',
+  )
+  assert.equal(f.comments.length, 0)
+  f.listingComplete.value = true
+  await handlePost(post(), f.deps)
+  f.listingComplete.value = false
+  f.posts.set('t3_abc', 'gone')
+  await assert.rejects(handleDelete('t3_abc', f.deps))
+  assert.ok(f.checks.has('t3_abc'))
+})
+
+test('with the marker gone, an existing reply on Reddit still prevents a second one', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  f.store.delete('reply:t3_abc')
+  assert.equal(
+    await handlePost(post(), f.deps, {manual: true}),
+    'already replied',
+  )
+  assert.equal(f.live().length, 1)
+})
+
+test('a renamed repository: the reply links the name the post used and stays', async () => {
+  const f = fake({
+    lookup: async () => ({...data, fullName: 'new-owner/New-Name'}),
+  })
+  await handlePost(post(), f.deps)
+  assert.match(
+    f.live()[0]?.body ?? '',
+    /\[octocat\/Hello-World\]\(https:\/\/github.com\/octocat\/Hello-World\) \(now new-owner\/New-Name\)/,
+  )
+  assert.equal(await handleEdit('t3_abc', f.deps), 'replies match the post')
+  assert.equal(f.live().length, 1)
+})
+
+test('scheduled checks keep the first queue date, drop old ones, and run in small batches', async () => {
+  const f = fake()
+  for (let i = 0; i < CHECKS_PER_RUN + 5; i++) {
+    f.posts.set(`t3_${i}`, post({id: `t3_${i}`}))
+    await f.deps.queueCheck(`t3_${i}`)
+  }
+  const first = f.checks.get('t3_0')?.since
+  await f.deps.queueCheck('t3_0') // a repeated event doesn't reset the date
+  assert.equal(f.checks.get('t3_0')?.since, first)
+  assert.match(
+    await runChecks(f.deps),
+    new RegExp(`^${CHECKS_PER_RUN} checked, 0 failed, 0 given up, 5 waiting$`),
+  )
+  f.posts.set('t3_old', 'error')
+  f.checks.set('t3_old', {
+    since: NOW - (CHECK_GIVE_UP_DAYS + 1) * 86400_000,
+    deleted: false,
+    holdUntil: 0,
+    gen: 'x',
+    tried: 0,
+  })
+  assert.match(await runChecks(f.deps), /1 given up/)
+  assert.equal(f.checks.has('t3_old'), false)
 })
