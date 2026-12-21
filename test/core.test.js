@@ -362,7 +362,7 @@ test('two rate limits at once: the longer pause survives', async () => {
   const mem = new Map();
   const p = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => '' };
   const t0 = Date.now();
-  const limited = (seconds) => async () => ({ ok: false, status: 403, headers: { get: (k) => ({ 'retry-after': String(seconds), 'x-ratelimit-remaining': '10' })[k.toLowerCase()] ?? null }), json: async () => ({ message: 'secondary rate limit' }) });
+  const limited = (seconds) => async () => ({ ok: false, status: 403, headers: { get: (k) => ({ 'retry-after': String(seconds), 'x-ratelimit-remaining': '10' })[k.toLowerCase()] ?? null }, json: async () => ({ message: 'secondary rate limit' }) });
   await Promise.allSettled([
     RepoAge.lookup('o', 'a', p, { fetchImpl: limited(900), now: t0 }),
     RepoAge.lookup('o', 'b', p, { fetchImpl: limited(60), now: t0 }),
