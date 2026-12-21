@@ -1,14 +1,22 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
   "name": "repo-age",
-  "server": {"dir": "dist/server", "entry": "index.js"},
+  "server": {
+    "dir": "dist/server",
+    "entry": "index.js"
+  },
   "permissions": {
-    "http": {"enable": true, "domains": ["api.github.com"]},
+    "http": {
+      "enable": true,
+      "domains": ["api.github.com"]
+    },
     "redis": true,
     "reddit": true
   },
   "triggers": {
-    "onPostSubmit": "/internal/on/post/submit"
+    "onPostCreate": "/internal/on/post/create",
+    "onPostUpdate": "/internal/on/post/update",
+    "onPostDelete": "/internal/on/post/delete"
   },
   "menu": {
     "items": [
@@ -44,5 +52,8 @@
         "isSecret": true
       }
     }
+  },
+  "dev": {
+    "subreddit": "repo_age_dev"
   }
 }

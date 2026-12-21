@@ -253,7 +253,7 @@ const RepoAge = (() => {
    * Results are cached per token for a day (an hour for empty repositories, ten minutes for
    * incomplete lookups and 404s). A rate limit pauses all lookups for that token until it resets.
    */
-  async function lookup(owner, repo, platform, { now = Date.now(), fetchImpl, retried = false } = {}) {
+  async function lookup(owner, repo, platform, { now = Date.now(), fetchImpl, retried = false, retryDelays } = {}) {
     const token = (await platform.token()) || '';
     const tag = tokenTag(token);
     const key = `${CACHE_PREFIX}${tag}:${owner}/${repo}`.toLowerCase();
@@ -269,13 +269,13 @@ const RepoAge = (() => {
       // The token is checked again before every request and before caching, so a token removed or
       // replaced mid-lookup (or Firefox data consent withdrawn) is never used or cached under the old key.
       const stillValid = async () => ((await platform.token()) || '') === token;
-      const data = await fetchAge(owner, repo, { token, fetchImpl: fetchImpl || platform.fetch || fetch, stillValid, now });
+      const data = await fetchAge(owner, repo, { token, fetchImpl: fetchImpl || platform.fetch || fetch, stillValid, now, retryDelays });
       if (!(await stillValid())) throw tokenChangedError();
       const ttl = data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS;
       await safeSet(platform, key, { data, expires: now + ttl });
       return data;
     } catch (e) {
-      if (e.tokenChanged && !retried) return lookup(owner, repo, platform, { now, fetchImpl, retried: true });
+      if (e.tokenChanged && !retried) return lookup(owner, repo, platform, { now, fetchImpl, retried: true, retryDelays });
       // Errors are only remembered under the token they were produced with.
       const valid = !e.tokenChanged && ((await platform.token()) || '') === token;
       if (valid && e.rateLimited) {

@@ -23,7 +23,12 @@ export type Platform = {
   fetch?: typeof fetch
 }
 declare const RepoAge: {
-  lookup(owner: string, repo: string, platform: Platform): Promise<RepoData>
+  lookup(
+    owner: string,
+    repo: string,
+    platform: Platform,
+    options?: {retryDelays?: number[]},
+  ): Promise<RepoData>
   formatAge(from: string | Date, now?: Date): string
   commitRate(count: number, since: string, now?: Date): string | null
 }

@@ -4,7 +4,10 @@ import {
   type Deps,
   extractRepos,
   formatComment,
+  handleDelete,
+  handleEdit,
   handlePost,
+  MEMORY_DAYS,
   type Post,
   validateCap,
 } from './app.ts'
@@ -25,28 +28,45 @@ const post = (over: Partial<Post> = {}): Post => ({
   id: 't3_abc',
   isSelf: true,
   selftext: 'see https://github.com/octocat/Hello-World',
+  createdAt: NOW - 60_000,
   authorName: 'alice',
   ...over,
 })
 
 function fake(over: Partial<Deps> = {}) {
-  const store = new Map<string, number | string>()
+  const store = new Map<string, string>()
   const sent: {postId: string; text: string}[] = []
+  const deleted: string[] = []
   const logs: string[] = []
+  let n = 0
   const deps: Deps = {
-    incr: async key => {
-      const n = Number(store.get(key) ?? 0) + 1
-      store.set(key, n)
-      return n
+    claim: async key => {
+      if (store.has(key)) return false
+      store.set(key, 'x')
+      return true
     },
-    expire: async () => {},
+    release: async key => {
+      store.delete(key)
+    },
+    getValue: async key => store.get(key),
     setValue: async (key, value) => {
       store.set(key, value)
     },
+    bump: async key => {
+      const v = Number(store.get(key) ?? 0) + 1
+      store.set(key, String(v))
+      return v
+    },
+    peekCount: async key => Number(store.get(key) ?? 0),
     lookup: async () => data,
+    recheck: async id => post({id}),
     comment: async (postId, text) => {
       sent.push({postId, text})
-      return {id: 't1_new'}
+      n += 1
+      return {id: `t1_${n}`}
+    },
+    deleteComment: async id => {
+      deleted.push(id)
     },
     appName: 'repo-age',
     autoReply: true,
@@ -55,23 +75,29 @@ function fake(over: Partial<Deps> = {}) {
     log: msg => logs.push(msg),
     ...over,
   }
-  return {deps, store, sent, logs}
+  return {deps, store, sent, deleted, logs}
 }
 
-test('extractRepos: exact github.com host only, reserved paths and duplicates skipped', () => {
+test('extractRepos: link destinations and bare URLs on github.com only, outside code', () => {
   const t =
-    'Check [this](https://github.com/Kheopsian/Hydranos) and github.com/foo/bar.git, again https://www.github.com/kheopsian/hydranos/tree/main and https://github.com/topics/rust https://github.com/a/b.'
+    'Check [this](https://github.com/Kheopsian/Hydranos) and github.com/foo/bar.git, again https://www.github.com/kheopsian/hydranos/tree/main and https://github.com/topics/rust (https://github.com/a/b).'
   assert.deepEqual(extractRepos(t), [
     {owner: 'Kheopsian', repo: 'Hydranos'},
     {owner: 'foo', repo: 'bar'},
     {owner: 'a', repo: 'b'},
   ])
-  assert.deepEqual(
-    extractRepos(
-      'https://notgithub.com/a/b https://gist.github.com/a/b https://example.com/github.com/foo/bar user@github.com/a/b',
-    ),
-    [],
-  )
+  const tricky = [
+    'https://notgithub.com/a/b',
+    'https://gist.github.com/a/b',
+    'https://example.com/github.com/foo/bar',
+    'https://example.net/?q=github.com/x/y',
+    'user@github.com/a/b',
+    '[github.com/label/only](https://example.com/elsewhere)',
+    '`https://github.com/in/code`',
+    '```\nhttps://github.com/in/block\n```',
+    '    https://github.com/indented/code',
+  ].join('\n')
+  assert.deepEqual(extractRepos(tricky), [])
   assert.equal(
     extractRepos(
       'https://github.com/a/1 https://github.com/a/2 https://github.com/a/3 https://github.com/a/4',
@@ -80,7 +106,7 @@ test('extractRepos: exact github.com host only, reserved paths and duplicates sk
   )
 })
 
-test('formatComment: table, escaped names, older-history note, plain disclosure', () => {
+test('formatComment: table, escaped names, older-history note, no links besides repositories', () => {
   const t = formatComment(
     [
       {ref: {owner: 'octocat', repo: 'Hello-World'}, data},
@@ -119,15 +145,27 @@ test('formatComment: table, escaped names, older-history note, plain disclosure'
   assert.match(t, /\(history is older\)/)
   assert.match(t, /not available \| 6 y 11 mo on GitHub/)
   assert.match(t, /moderators installed\. Age is one signal, not a verdict/)
+  const links = [...t.matchAll(/\]\((https?:[^)]+)\)/g)].map(m => m[1])
+  assert.ok(links.every(l => l?.startsWith('https://github.com/')))
+  assert.doesNotMatch(t, /repo-age/)
 })
 
-test('replies once to a text post with a GitHub link', async () => {
+test('replies once, books before sending, and counts toward the daily cap', async () => {
   const f = fake()
+  let bookedFirst = false
+  f.deps.comment = async (postId, text) => {
+    bookedFirst = f.store.has(`reply:${postId}`)
+    f.sent.push({postId, text})
+    return {id: 't1_new'}
+  }
   assert.equal(await handlePost(post(), f.deps), 'replied t1_new')
-  assert.equal(f.sent.length, 1)
-  assert.equal(f.sent[0]?.postId, 't3_abc')
-  assert.equal(f.store.get('comment:t3_abc'), 't1_new')
-  // a second delivery of the same trigger, or a mod-menu press, does nothing
+  assert.ok(bookedFirst)
+  assert.deepEqual(JSON.parse(f.store.get('reply:t3_abc') ?? '{}'), {
+    commentId: 't1_new',
+    repos: ['octocat/Hello-World'],
+  })
+  assert.equal(f.store.get('count:2026-12-21'), '1')
+  assert.equal(f.store.has('claim:t3_abc'), false)
   assert.equal(await handlePost(post(), f.deps), 'already handled')
   assert.equal(
     await handlePost(post(), f.deps, {manual: true}),
@@ -142,17 +180,24 @@ test('two deliveries at the same time still reply once', async () => {
     handlePost(post(), f.deps),
     handlePost(post(), f.deps),
   ])
-  assert.deepEqual(results.sort(), ['already handled', 'replied t1_new'])
+  assert.deepEqual(results.sort(), ['already being handled', 'replied t1_1'])
   assert.equal(f.sent.length, 1)
 })
 
-test('skips link posts, removed posts, own posts and posts without repositories', async () => {
+test('skips link posts, removed/locked/archived posts, own posts, old posts and posts without repositories', async () => {
   const f = fake()
   assert.equal(
     await handlePost(post({isSelf: false}), f.deps),
     'not a text post',
   )
-  assert.equal(await handlePost(post({spam: true}), f.deps), 'removed or spam')
+  assert.equal(
+    await handlePost(post({removed: true}), f.deps),
+    'removed, locked or archived',
+  )
+  assert.equal(
+    await handlePost(post({locked: true}), f.deps),
+    'removed, locked or archived',
+  )
   assert.equal(
     await handlePost(post({authorName: 'Repo-Age'}), f.deps),
     'own post',
@@ -162,45 +207,57 @@ test('skips link posts, removed posts, own posts and posts without repositories'
     'no GitHub repositories linked',
   )
   assert.equal(await handlePost(post({id: 't1_x'}), f.deps), 'not a post')
+  assert.equal(
+    await handlePost(post({createdAt: NOW - MEMORY_DAYS * 86400_000}), f.deps, {
+      manual: true,
+    }),
+    'too old',
+  )
   assert.equal(f.sent.length, 0)
 })
 
-test('the daily cap applies to automatic replies, not to the mod menu', async () => {
+test('a post removed or deleted while looking up is not answered, and can be answered later', async () => {
+  const f = fake({recheck: async id => post({id, removed: true})})
+  assert.equal(await handlePost(post(), f.deps), 'removed, locked or archived')
+  const g = fake({recheck: async () => undefined})
+  assert.equal(await handlePost(post(), g.deps), 'deleted')
+  assert.equal(f.sent.length + g.sent.length, 0)
+  assert.equal(f.store.has('reply:t3_abc'), false)
+})
+
+test('the daily cap applies to automatic replies; a capped post can still be answered from the mod menu', async () => {
   const f = fake({dailyCap: 1})
-  assert.equal(await handlePost(post({id: 't3_1'}), f.deps), 'replied t1_new')
+  assert.equal(await handlePost(post({id: 't3_1'}), f.deps), 'replied t1_1')
   assert.equal(
     await handlePost(post({id: 't3_2'}), f.deps),
     'daily cap of 1 reached',
   )
   assert.equal(
-    await handlePost(post({id: 't3_3'}), f.deps, {manual: true}),
-    'replied t1_new',
+    await handlePost(post({id: 't3_2'}), f.deps, {manual: true}),
+    'replied t1_2',
   )
-  assert.equal(f.sent.length, 2)
+  assert.equal(f.store.get('count:2026-12-21'), '1') // manual replies don't count
 })
 
 test('automatic replies switched off: only the mod menu replies', async () => {
   const f = fake({autoReply: false})
   assert.equal(await handlePost(post(), f.deps), 'automatic replies are off')
-  assert.equal(
-    await handlePost(post(), f.deps, {manual: true}),
-    'replied t1_new',
-  )
+  assert.equal(await handlePost(post(), f.deps, {manual: true}), 'replied t1_1')
 })
 
-test('a failed comment is logged and never retried', async () => {
+test('a failed comment is logged without details and never retried', async () => {
   const f = fake({
     comment: async () => {
-      throw new Error('timeout')
+      throw new Error('timeout for octocat/Hello-World')
     },
   })
   assert.equal(await handlePost(post(), f.deps), 'comment failed')
-  assert.match(f.logs[0] ?? '', /not retried/)
+  assert.equal(f.logs[0], 'post t3_abc: comment failed (not retried)')
   f.deps.comment = async () => ({id: 't1_late'})
   assert.equal(await handlePost(post(), f.deps), 'already handled')
 })
 
-test('failed lookups: no reply when nothing could be looked up', async () => {
+test('failed lookups release the claim so the post can be tried again; nothing is counted', async () => {
   const f = fake({
     lookup: async () => {
       throw new Error('404')
@@ -210,7 +267,68 @@ test('failed lookups: no reply when nothing could be looked up', async () => {
     await handlePost(post(), f.deps),
     'no repository could be looked up',
   )
-  assert.equal(f.sent.length, 0)
+  assert.equal(f.store.has('claim:t3_abc'), false)
+  assert.equal(f.store.has('reply:t3_abc'), false)
+  assert.equal(f.store.get('count:2026-12-21'), undefined)
+  f.deps.lookup = async () => data
+  assert.equal(await handlePost(post(), f.deps, {manual: true}), 'replied t1_1')
+})
+
+test('slow lookups stop at the time budget and the reply uses what arrived', async () => {
+  let t = NOW
+  const f = fake({
+    now: () => t,
+    lookup: async owner => {
+      t += owner === 'a' ? 5_000 : 30_000 // the second lookup uses up the budget
+      return {...data, fullName: `${owner}/r`}
+    },
+  })
+  const r = await handlePost(
+    post({
+      selftext:
+        'https://github.com/a/r https://github.com/b/r https://github.com/c/r',
+    }),
+    f.deps,
+    {manual: true},
+  )
+  assert.equal(r, 'replied t1_1')
+  assert.match(f.sent[0]?.text ?? '', /a\/r/)
+  assert.doesNotMatch(f.sent[0]?.text ?? '', /c\/r/)
+})
+
+test('deleting the post deletes the reply and forgets the repositories', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  assert.equal(await handleDelete('t3_abc', f.deps), 'reply deleted')
+  assert.deepEqual(f.deleted, ['t1_1'])
+  assert.deepEqual(JSON.parse(f.store.get('reply:t3_abc') ?? '{}'), {
+    commentId: '',
+    repos: [],
+  })
+  assert.equal(
+    await handlePost(post(), f.deps, {manual: true}),
+    'already handled',
+  )
+  assert.equal(await handleDelete('t3_other', f.deps), 'nothing to clean up')
+})
+
+test('an edit that drops the linked repositories deletes the reply; other edits keep it', async () => {
+  const f = fake()
+  await handlePost(post(), f.deps)
+  assert.equal(
+    await handleEdit(
+      post({
+        selftext: 'still https://github.com/octocat/Hello-World and more text',
+      }),
+      f.deps,
+    ),
+    'still accurate',
+  )
+  assert.equal(
+    await handleEdit(post({selftext: 'link removed'}), f.deps),
+    'reply deleted after edit',
+  )
+  assert.deepEqual(f.deleted, ['t1_1'])
 })
 
 test('validateCap', () => {
