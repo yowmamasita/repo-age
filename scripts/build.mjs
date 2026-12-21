@@ -57,6 +57,10 @@ const header = `// ==UserScript==
 mkdirSync(join(root, 'userscript'), { recursive: true });
 writeFileSync(join(root, 'userscript/repo-age.user.js'), header + '\n' + banner + core + '\n' + read('src/platform-userscript.js'));
 
+// The Reddit app (reddit/) bundles its own copy of the core, so its source upload is self-contained.
+mkdirSync(join(root, 'reddit/src/server/vendor'), { recursive: true });
+writeFileSync(join(root, 'reddit/src/server/vendor/core.cjs'), banner + read('src/core.js'));
+
 const dist = join(root, 'dist');
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(dist);

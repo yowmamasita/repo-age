@@ -1,0 +1,48 @@
+{
+  "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
+  "name": "repo-age",
+  "server": {"dir": "dist/server", "entry": "index.js"},
+  "permissions": {
+    "http": {"enable": true, "domains": ["api.github.com"]},
+    "redis": true,
+    "reddit": true
+  },
+  "triggers": {
+    "onPostSubmit": "/internal/on/post/submit"
+  },
+  "menu": {
+    "items": [
+      {
+        "label": "Repo Age: reply with repository ages",
+        "description": "Comment the age of the GitHub repositories linked in this post.",
+        "location": "post",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post/reply"
+      }
+    ]
+  },
+  "settings": {
+    "subreddit": {
+      "autoReply": {
+        "type": "boolean",
+        "label": "Reply automatically to new text posts that link GitHub repositories",
+        "helpText": "Off: moderators can still reply on demand from a post's mod menu.",
+        "defaultValue": true
+      },
+      "dailyCap": {
+        "type": "number",
+        "label": "Most automatic replies per day",
+        "helpText": "1 to 50. Replies from the mod menu don't count.",
+        "defaultValue": 10,
+        "validationEndpoint": "/internal/settings/validate-cap"
+      }
+    },
+    "global": {
+      "githubToken": {
+        "type": "string",
+        "label": "GitHub token (no scopes) for higher API limits",
+        "isSecret": true
+      }
+    }
+  }
+}

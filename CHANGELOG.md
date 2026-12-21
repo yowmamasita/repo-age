@@ -11,6 +11,7 @@
 - An unavailable lookup without a creation date says "age unavailable" instead of "no commits yet".
 - README and a new guide on spotting AI slop in GitHub repositories.
 - Open-source project files: contributing guide, code of conduct, security policy, CI.
+- Reddit app (`reddit/`, Devvit): moderators can install it to reply with repository ages on posts that link GitHub repositories. Replaces an earlier external bot design that Reddit's API policy no longer allows.
 
 ## 1.0.1 (2026-12-21)
 

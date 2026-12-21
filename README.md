@@ -64,11 +64,12 @@ The same standard we ask of other projects applies here:
 ## Develop
 
 ```bash
-npm test          # unit tests (core and Reddit app)
+npm test          # unit tests
+(cd reddit && npm ci && npm test)   # the Reddit app: types, lint, tests, bundle
 npm run build     # builds extension/content.js, manifests, userscript/, dist/*.zip
 ```
 
-Edit `src/`, never the generated files. Load `extension/` unpacked in Chrome, or `dist/firefox` with `about:debugging` in Firefox. The Safari app is in `safari/` (Xcode). See [CONTRIBUTING.md](CONTRIBUTING.md).
+Edit `src/`, never the generated files. Load `extension/` unpacked in Chrome, or `dist/firefox` with `about:debugging` in Firefox. The Safari app is in `safari/` (Xcode), the Reddit app in `reddit/` (Devvit). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

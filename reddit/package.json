@@ -1,0 +1,32 @@
+{
+  "private": true,
+  "name": "repo-age-reddit",
+  "version": "1.0.0",
+  "description": "Reddit (Devvit) app: replies with the age of GitHub repositories linked in a post.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild --bundle --log-level=warning --sourcemap=linked --target=es2023 --format=cjs --outdir=dist/server --platform=node --metafile=dist/server.meta.json src/server/index.ts",
+    "clean": "rm -rf dist/",
+    "format": "npm run lint -- --fix",
+    "lint": "biome check --error-on-warnings",
+    "playtest": "devvit playtest",
+    "test": "npm run test:types && npm run lint && npm run test:unit && npm run build",
+    "test:types": "tsc --build",
+    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test 'src/**/*.test.ts'",
+    "upload": "npm run clean && npm run build && devvit upload",
+    "publish": "npm run clean && npm run build && devvit publish",
+    "dev": "npm run build -- --watch=forever"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@devvit/web": "0.15.8",
+    "@types/node": "24.19.4",
+    "devvit": "0.15.8",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}
