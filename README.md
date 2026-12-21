@@ -31,7 +31,7 @@ None of these is a verdict, and none says anything about a particular project's 
 |---|---|---|
 | Userscript (Tampermonkey, Violentmonkey, Greasemonkey, Userscripts) | [Greasy Fork](https://greasyfork.org/scripts/612114-repo-age) · [raw file](https://raw.githubusercontent.com/yowmamasita/repo-age/main/userscript/repo-age.user.js) | live |
 | Firefox | [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/repo-age/) | in Mozilla review |
-| Chrome, Edge, Brave | [Chrome Web Store](https://chromewebstore.google.com/detail/bkidiaaanlgikoojffgmdgchekpclgdk) | in review; meanwhile load the zip from [Releases](https://github.com/yowmamasita/repo-age/releases) unpacked |
+| Chrome, Edge, Brave | [Chrome Web Store](https://chromewebstore.google.com/detail/repo-age/bkidiaaanlgikoojffgmdgchekpclgdk) | live (1.0.0; 1.2.0 in review) |
 | Safari (macOS) | [Mac App Store](https://apps.apple.com/app/id6850031342) | in App Review |
 | Reddit communities (for moderators) | [Repo Age for Reddit](reddit/README.md), a Devvit app that replies to posts linking GitHub repositories | in Reddit's app review |
 
