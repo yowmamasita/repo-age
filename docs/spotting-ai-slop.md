@@ -19,7 +19,7 @@ Young is not bad. Every good project was young once. A young history next to cla
 Open the commit list (Repo Age's badge links to the very first commit).
 
 - **Pace.** Repo Age shows the average commits per day. Compare it with the number of people behind the project: the Linux kernel averages about 190 a day with thousands of contributors, while a single account committing dozens of times a day for months is unusual. Agents can do that; it is fine when a person reviewed the work, so look for signs that someone did (review comments, discussion in issues and pull requests).
-- **Shape.** One large first commit holding the whole project, followed only by small edits, means the earlier history isn't public. Common when a project is open-sourced; worth knowing either way.
+- **Shape.** One large first commit holding the whole project, followed only by small edits: the public history begins with the project already written, so it can't show how the code came about. Common when a project is open-sourced from elsewhere; worth knowing either way.
 - **Messages.** Commit messages that describe changes the diff doesn't contain.
 - **Churn.** The same features added and removed repeatedly.
 
@@ -38,7 +38,7 @@ Open the commit list (Repo Age's badge links to the very first commit).
 
 - Issues: are they answered by someone who understands the code, or by a bot, or closed without reply?
 - Pull requests from other people: reviewed and merged, or ignored?
-- Contributors: a single account and no outside contributions is normal for a new or personal project; it just means nobody else has reviewed the code yet.
+- Contributors: a single account and no outside contributions is normal for a new or personal project. The public history then shows no review by others; any review that happened elsewhere isn't visible.
 - Stars measure attention, not quality, and they can be bought. Many stars with few issues, forks or dependents tells you little either way.
 
 ## 6. Dependencies and security

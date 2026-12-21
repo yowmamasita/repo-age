@@ -95,18 +95,19 @@ test('lookup caches results and rate-limit errors', async () => {
   const mem = new Map();
   const platform = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => '' };
   const limited = fakeFetch({ [base]: { status: 403, body: {}, headers: { 'x-ratelimit-remaining': '0' } } });
-  await assert.rejects(RepoAge.lookup('o', 'r', platform, { fetchImpl: limited, now: 1000 }), (e) => e.rateLimited);
+  const t0 = Date.now();
+  await assert.rejects(RepoAge.lookup('o', 'r', platform, { fetchImpl: limited, now: t0 }), (e) => e.rateLimited && e.retryAt >= t0 + 59000);
   // second call inside the pause hits the cached error, no request
-  await assert.rejects(RepoAge.lookup('o', 'R', platform, { fetchImpl: limited, now: 2000 }), (e) => e.cached && e.rateLimited);
+  await assert.rejects(RepoAge.lookup('o', 'R', platform, { fetchImpl: limited, now: t0 + 1000 }), (e) => e.cached && e.rateLimited);
   assert.equal(limited.calls.length, 1);
-  // after the default one-minute pause it retries and caches success
+  // after the one-minute pause it retries and caches success
   const ok = fakeFetch({
     [base]: { body: { full_name: 'o/r', default_branch: 'main' } },
     [`${base}/commits?per_page=1&sha=main`]: { body: [commit('a', '2026-01-01T00:00:00Z')] },
   });
-  const d = await RepoAge.lookup('o', 'r', platform, { fetchImpl: ok, now: 1000 + 11 * 60 * 1000 });
+  const d = await RepoAge.lookup('o', 'r', platform, { fetchImpl: ok, now: t0 + 2 * 60 * 1000 });
   assert.equal(d.firstCommit.sha, 'a');
-  await RepoAge.lookup('o', 'r', platform, { fetchImpl: ok, now: 1000 + 12 * 60 * 1000 });
+  await RepoAge.lookup('o', 'r', platform, { fetchImpl: ok, now: t0 + 3 * 60 * 1000 });
   assert.equal(ok.calls.length, 2);
 });
 
@@ -244,8 +245,10 @@ test('prune removes expired entries once a day and keeps the token', async () =>
   p.mem.set(`${RepoAge.CACHE_PREFIX}anon:a/b`, { expires: 50 });
   p.mem.set(`${RepoAge.CACHE_PREFIX}anon:c/d`, { expires: 500 });
   p.mem.set('repo-age:ratelimit:anon', { expires: 10 });
-  assert.equal(await RepoAge.prune(p, 100), 2);
-  assert.deepEqual([...p.mem.keys()].sort(), ['repo-age:pruned', 'repo-age:token', `${RepoAge.CACHE_PREFIX}anon:c/d`, 'token'].sort());
+  p.mem.set('repo-age:v2:anon:old/format', { expires: 9e15 }); // a still-valid entry in the old format
+  p.mem.set('repo-age:pruned', 1);
+  assert.equal(await RepoAge.prune(p, 100), 4);
+  assert.deepEqual([...p.mem.keys()].sort(), ['repo-age:pruned:v3', 'repo-age:token', `${RepoAge.CACHE_PREFIX}anon:c/d`, 'token'].sort());
   p.mem.set(`${RepoAge.CACHE_PREFIX}anon:e/f`, { expires: 1 });
   assert.equal(await RepoAge.prune(p, 200), 0); // already pruned today
 });
@@ -319,11 +322,15 @@ test('secondary limit without Retry-After does not use the primary reset time', 
   const reset = String(Math.floor(Date.now() / 1000) + 5);
   const f = async () => ({ ok: false, status: 403, headers: { get: (k) => ({ 'x-ratelimit-remaining': '4000', 'x-ratelimit-reset': reset })[k.toLowerCase()] ?? null },
     json: async () => ({ message: 'You have exceeded a secondary rate limit.' }) });
-  await assert.rejects(RepoAge.fetchAge('o', 'r', { fetchImpl: f }), (e) => e.rateLimited && e.retryAt === undefined);
+  const t0 = Date.now();
+  await assert.rejects(RepoAge.fetchAge('o', 'r', { fetchImpl: f }), (e) => e.rateLimited && e.retryAt >= t0 + 60000 && e.retryAt < t0 + 70000);
+  // the pause starts when the slow response arrives, not when the lookup began
   const mem = new Map();
   const p = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => '' };
-  await assert.rejects(RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 1000 }), (e) => e.rateLimited);
-  assert.equal([...mem.values()][0].expires, 1000 + 60000);
+  const slow = async (...a) => { await new Promise((r) => setTimeout(r, 300)); return f(...a); };
+  const before = Date.now();
+  await assert.rejects(RepoAge.lookup('o', 'r', p, { fetchImpl: slow, now: before }), (e) => e.rateLimited);
+  assert.ok([...mem.values()][0].expires >= before + 300 + 60000 - 5);
 });
 
 test('a token removed mid-lookup is not used again and nothing is cached under it', async () => {
@@ -339,5 +346,14 @@ test('a token removed mid-lookup is not used again and nothing is cached under i
   const d = await RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 0 });
   assert.equal(d.firstCommit.sha, 'a');
   assert.deepEqual(seen, ['Bearer secret', 'none', 'none']); // the second request went out without the removed token
+  assert.ok([...mem.keys()].every((k) => !k.includes(RepoAge.tokenTag('secret'))));
+});
+
+test('an error is not cached when the token changed while the request ran', async () => {
+  const mem = new Map();
+  let token = 'secret';
+  const p = { get: async (k) => mem.get(k), set: async (k, v) => { mem.set(k, v); }, token: async () => token };
+  const f = async () => { token = ''; return { ok: false, status: 404, headers: { get: () => null }, json: async () => ({}) }; };
+  await assert.rejects(RepoAge.lookup('o', 'r', p, { fetchImpl: f, now: 0 }));
   assert.ok([...mem.keys()].every((k) => !k.includes(RepoAge.tokenTag('secret'))));
 });

@@ -4,9 +4,10 @@
 
 - Tooltip shows the average pace since the oldest commit (commits per day or week) and when the numbers were checked.
 - Results are cached for a day instead of a week, so commit count, pace and last push stay current.
-- A token removed or replaced during a lookup, or Firefox data consent withdrawn, is never used again or cached.
-- Userscript: writes nothing in private windows; only mentions the token menu when the manager has one.
-- A secondary GitHub rate limit without `Retry-After` pauses for a minute instead of using the primary reset time.
+- Firefox: the token is handed out only while data consent is granted, checked before every request; a token removed or replaced mid-lookup is never used again, and nothing is cached under it.
+- Results from older versions are discarded on upgrade; a long-open tab looks the repository up again once its result expires, and the tooltip's "checked" time stays current.
+- Userscript: writes nothing in private windows, or when the manager doesn't say whether the window is private; only mentions the token menu when the manager has one.
+- A secondary GitHub rate limit without `Retry-After` pauses for a minute from the moment it is reported, instead of using the primary reset time.
 - An unavailable lookup without a creation date says "age unavailable" instead of "no commits yet".
 - README and a new guide on spotting AI slop in GitHub repositories.
 - Open-source project files: contributing guide, code of conduct, security policy, CI.

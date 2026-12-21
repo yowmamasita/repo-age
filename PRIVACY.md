@@ -14,8 +14,8 @@ If you save a GitHub token, it is sent with these requests, and only to api.gith
 
 - Lookup results (repository name, oldest commit date, hash and message, creation date, last push, commit count) in the extension's local storage, or your userscript manager's storage. Each result expires after a day (an hour or ten minutes for empty or failed lookups) and is no longer used. Expired entries are deleted the next time you open a GitHub page, at most once a day, so one can stay on disk longer if you don't visit GitHub. "Clear cached ages" in the extension options deletes all of them at once.
 - The optional GitHub token, in the same storage, until you remove it.
-- In private or incognito windows the extension writes nothing: results live in memory for that page only. The userscript does the same when your manager reports a private window (Tampermonkey and Violentmonkey do).
-- The userscript stores nothing if your userscript manager gives it no storage of its own. It never uses github.com's own localStorage.
+- In private or incognito windows the extension writes nothing: results live in memory for that page only. Safari before version 18 does not tell extensions which windows are private, so there results are cached as in a normal window.
+- The userscript writes results only when your manager reports a normal (non-private) window, as Tampermonkey and Violentmonkey do; otherwise they stay in memory for that page. It stores nothing if your manager gives it no storage of its own, and never uses github.com's own localStorage. Expired entries can only be deleted if your manager lets scripts list and delete their values; otherwise they stay in the manager's storage (unused) until you remove the script.
 
 ## Chrome Web Store: Limited Use
 

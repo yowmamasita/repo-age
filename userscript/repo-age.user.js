@@ -32,9 +32,9 @@
 
 const RepoAge = (() => {
   const API = 'https://api.github.com';
-  const CACHE_PREFIX = 'repo-age:v2:';
+  const CACHE_PREFIX = 'repo-age:v3:'; // v3: results carry fetchedAt; older versions are pruned
   const RATE_PREFIX = 'repo-age:ratelimit:';
-  const PRUNE_KEY = 'repo-age:pruned';
+  const PRUNE_KEY = 'repo-age:pruned:v3';
   const CACHE_MS = 24 * 3600 * 1000; // a day: commit count, pace and last push change
   const EMPTY_CACHE_MS = 3600 * 1000;
   const ERROR_CACHE_MS = 10 * 60 * 1000;
@@ -148,10 +148,10 @@ const RepoAge = (() => {
       // message says "secondary rate limit" (GitHub does not always send Retry-After).
       if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryAfter > 0 || /rate limit/i.test(message)))) {
         err.rateLimited = true;
-        // Retry-After wins; the reset time only applies when the primary quota is used up. A secondary
-        // limit without Retry-After gets the caller's default pause (at least a minute).
+        // Retry-After wins; the reset time only applies when the primary quota is used up.
         const exhausted = res.headers.get('x-ratelimit-remaining') === '0';
-        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : exhausted && reset > 0 ? reset * 1000 : undefined;
+        // Otherwise (secondary limit without Retry-After, bare 429) wait at least a minute from this response.
+        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : exhausted && reset > 0 ? reset * 1000 : Date.now() + 60000;
       }
       throw err;
     }
@@ -276,9 +276,11 @@ const RepoAge = (() => {
       return data;
     } catch (e) {
       if (e.tokenChanged && !retried) return lookup(owner, repo, platform, { now, fetchImpl, retried: true });
-      if (e.rateLimited) {
-        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || now + 60000 });
-      } else if (e.status === 404) {
+      // Errors are only remembered under the token they were produced with.
+      const valid = !e.tokenChanged && ((await platform.token()) || '') === token;
+      if (valid && e.rateLimited) {
+        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || Date.now() + 60000 });
+      } else if (valid && e.status === 404) {
         await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
       throw e;
@@ -293,6 +295,8 @@ const RepoAge = (() => {
       if (last && now - last < 86400000) return 0;
       const stale = [];
       for (const k of await platform.keys()) {
+        if (/^repo-age:v\d+:/.test(k) && !k.startsWith(CACHE_PREFIX)) { stale.push(k); continue; } // older cache format
+        if (k.startsWith('repo-age:pruned') && k !== PRUNE_KEY) { stale.push(k); continue; }
         if (!k.startsWith(CACHE_PREFIX) && !k.startsWith(RATE_PREFIX)) continue;
         const v = await platform.get(k);
         if (!v || !(v.expires > now)) stale.push(k);
@@ -410,6 +414,8 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     badge.dataset.repo = repoKey;
     badge.replaceChildren(icon(doc), doc.createTextNode(state.text));
     badge.title = state.title || '';
+    // Keep "Checked … ago" honest in a tab that stays open: rebuild the tooltip when the pointer arrives.
+    badge.onmouseenter = state.data ? () => { badge.title = describe(state.data).title; } : null;
     if (state.href) badge.href = state.href; else badge.removeAttribute('href');
     const anchor = anchorFor(doc, repoPath);
     if (anchor && anchor.nextSibling !== badge) anchor.insertAdjacentElement('afterend', badge);
@@ -434,24 +440,28 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       // Only show on pages with a repository header or crumb, not on user profile tabs or 404s.
       const anchor = anchorFor(doc, repoPath);
       if (!anchor) { if (badge) badge.remove(); return; }
-      if (key === current) {
+      if (key === current && !(state && state.expires && Date.now() > state.expires)) {
         if (state && (!badge || badge.dataset.repo !== key || badge.previousElementSibling !== anchor)) render(doc, key, state, repoPath);
         return;
       }
+      // A new repository, or the shown result has expired in a long-open tab: look it up (again).
       current = key;
       const mine = ++gen;
       state = { text: 'checking age…', title: 'Repo Age is looking up the oldest commit.' };
       render(doc, key, state, repoPath);
       let next;
       try {
-        next = describe(await lookup(parsed.owner, parsed.repo, platform));
+        const data = await lookup(parsed.owner, parsed.repo, platform);
+        const fetched = data.fetchedAt ? new Date(data.fetchedAt).getTime() : Date.now();
+        next = { ...describe(data), data, expires: fetched + (data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS) };
       } catch (e) {
         if (mine !== gen) return;
         if (e.status === 404) { state = null; const b = doc.getElementById(BADGE_ID); if (b) b.remove(); return; }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
         next = e.rateLimited
-          ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim() }
-          : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).` };
+          ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim(),
+              expires: Math.max(e.retryAt || 0, Date.now() + 60000) }
+          : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
       }
       if (mine !== gen) return;
       state = next;
@@ -475,57 +485,49 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
 })();
 
 
-// Userscript platform: the manager's isolated storage (GM.* or GM_*). Without it, or in a private window,
-// results are cached in memory for the current page only; nothing goes into github.com's localStorage.
+// Userscript platform: the manager's isolated storage (GM.* or GM_*) for the token and, in normal windows,
+// the cache. Without manager storage, or when the window may be private, results are cached in memory for the
+// current page only. Nothing ever goes into github.com's localStorage.
 (() => {
   const gm4 = typeof GM !== 'undefined' && GM && typeof GM.getValue === 'function' ? GM : null;
   const gm3 = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const info = (typeof GM_info !== 'undefined' && GM_info) || (gm4 && gm4.info) || {};
-  const isPrivate = info.isIncognito === true;
+  // Only some managers (Tampermonkey, Violentmonkey) report private windows. When a manager doesn't say,
+  // treat the window as private: nothing is written that might outlive a private window.
+  const isPrivate = info.isIncognito !== false;
   const memory = new Map();
-  let platform;
-  if ((gm4 || gm3) && isPrivate) {
-    // Private window: read a saved token, write nothing.
-    platform = {
-      get: async (k) => memory.get(k),
-      set: async (k, v) => { memory.set(k, v); },
-      token: async () => ((gm4 ? await gm4.getValue('repo-age:token') : GM_getValue('repo-age:token')) || ''),
-      tokenHelp: 'Set a GitHub token from the userscript manager menu in a normal window to raise it to 5,000 an hour.',
-    };
-  } else if (gm4 || gm3) {
-    const get = async (k) => (gm4 ? gm4.getValue(k) : GM_getValue(k));
-    const set = async (k, v) => (gm4 ? gm4.setValue(k, v) : GM_setValue(k, v));
-    const del = async (k) => (gm4 && gm4.deleteValue ? gm4.deleteValue(k) : typeof GM_deleteValue === 'function' ? GM_deleteValue(k) : undefined);
-    const list = async () => (gm4 && gm4.listValues ? gm4.listValues() : typeof GM_listValues === 'function' ? GM_listValues() : []);
-    platform = {
-      get, set,
-      keys: list,
-      remove: async (keys) => { for (const k of keys) await del(k); },
-      token: async () => (await get('repo-age:token')) || '',
-      tokenHelp: '',
-    };
-    const register = gm4 && gm4.registerMenuCommand ? gm4.registerMenuCommand.bind(gm4) : typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : null;
-    platform.tokenHelp = register
-      ? 'Set a GitHub token from the userscript manager menu (Repo Age › Set GitHub token) to raise it to 5,000 an hour.'
-      : 'Your userscript manager has no script menu, so a token cannot be set.';
-    if (register) {
-      register('Set GitHub token (optional)', async () => {
-        const has = !!(await get('repo-age:token'));
-        const t = prompt(`Paste a GitHub token (no scopes needed). It raises the API limit from 60 to 5,000 requests an hour and is sent only to api.github.com.${has ? '\n\nA token is saved. Leave this empty to remove it.' : ''}`, '');
-        if (t === null) return;
-        await set('repo-age:token', t.trim());
-        // drop cached results from the previous token
-        const keys = (await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token');
-        await platform.remove(keys);
-      });
-    }
-  } else {
-    platform = {
-      get: async (k) => memory.get(k),
-      set: async (k, v) => { memory.set(k, v); },
-      token: async () => '',
-      tokenHelp: 'Your userscript manager gives this script no storage, so a token cannot be saved.',
-    };
+  const inMemory = { get: async (k) => memory.get(k), set: async (k, v) => { memory.set(k, v); } };
+
+  if (!gm4 && !gm3) {
+    RepoAge.start({ ...inMemory, token: async () => '', tokenHelp: 'Your userscript manager gives this script no storage, so a token cannot be saved.' });
+    return;
+  }
+
+  const get = async (k) => (gm4 ? gm4.getValue(k) : GM_getValue(k));
+  const set = async (k, v) => (gm4 ? gm4.setValue(k, v) : GM_setValue(k, v));
+  const del = async (k) => (gm4 && gm4.deleteValue ? gm4.deleteValue(k) : typeof GM_deleteValue === 'function' ? GM_deleteValue(k) : undefined);
+  const list = async () => (gm4 && gm4.listValues ? gm4.listValues() : typeof GM_listValues === 'function' ? GM_listValues() : []);
+  const removeAll = async (keys) => { for (const k of keys) await del(k); };
+
+  const platform = isPrivate
+    ? { ...inMemory }
+    : { get, set, keys: list, remove: removeAll };
+  platform.token = async () => (await get('repo-age:token')) || '';
+
+  // The token menu works in every window: saving a token is the user's own action and records no browsing.
+  const register = gm4 && gm4.registerMenuCommand ? gm4.registerMenuCommand.bind(gm4) : typeof GM_registerMenuCommand === 'function' ? GM_registerMenuCommand : null;
+  platform.tokenHelp = register
+    ? 'Set a GitHub token from the userscript manager menu (Repo Age › Set GitHub token) to raise it to 5,000 an hour.'
+    : 'Your userscript manager has no script menu, so a token cannot be set.';
+  if (register) {
+    register('Set GitHub token (optional)', async () => {
+      const has = !!(await get('repo-age:token'));
+      const t = prompt(`Paste a GitHub token (no scopes needed). It raises the API limit from 60 to 5,000 requests an hour and is sent only to api.github.com.${has ? '\n\nA token is saved. Leave this empty to remove it.' : ''}`, '');
+      if (t === null) return;
+      await set('repo-age:token', t.trim());
+      // drop cached results from the previous token
+      await removeAll((await list()).filter((k) => k.startsWith('repo-age:') && k !== 'repo-age:token'));
+    });
   }
   RepoAge.start(platform);
 })();

@@ -5,9 +5,9 @@
 
 const RepoAge = (() => {
   const API = 'https://api.github.com';
-  const CACHE_PREFIX = 'repo-age:v2:';
+  const CACHE_PREFIX = 'repo-age:v3:'; // v3: results carry fetchedAt; older versions are pruned
   const RATE_PREFIX = 'repo-age:ratelimit:';
-  const PRUNE_KEY = 'repo-age:pruned';
+  const PRUNE_KEY = 'repo-age:pruned:v3';
   const CACHE_MS = 24 * 3600 * 1000; // a day: commit count, pace and last push change
   const EMPTY_CACHE_MS = 3600 * 1000;
   const ERROR_CACHE_MS = 10 * 60 * 1000;
@@ -121,10 +121,10 @@ const RepoAge = (() => {
       // message says "secondary rate limit" (GitHub does not always send Retry-After).
       if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || retryAfter > 0 || /rate limit/i.test(message)))) {
         err.rateLimited = true;
-        // Retry-After wins; the reset time only applies when the primary quota is used up. A secondary
-        // limit without Retry-After gets the caller's default pause (at least a minute).
+        // Retry-After wins; the reset time only applies when the primary quota is used up.
         const exhausted = res.headers.get('x-ratelimit-remaining') === '0';
-        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : exhausted && reset > 0 ? reset * 1000 : undefined;
+        // Otherwise (secondary limit without Retry-After, bare 429) wait at least a minute from this response.
+        err.retryAt = retryAfter > 0 ? Date.now() + retryAfter * 1000 : exhausted && reset > 0 ? reset * 1000 : Date.now() + 60000;
       }
       throw err;
     }
@@ -249,9 +249,11 @@ const RepoAge = (() => {
       return data;
     } catch (e) {
       if (e.tokenChanged && !retried) return lookup(owner, repo, platform, { now, fetchImpl, retried: true });
-      if (e.rateLimited) {
-        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || now + 60000 });
-      } else if (e.status === 404) {
+      // Errors are only remembered under the token they were produced with.
+      const valid = !e.tokenChanged && ((await platform.token()) || '') === token;
+      if (valid && e.rateLimited) {
+        await safeSet(platform, rateKey, { error: e.message, status: e.status, retryAt: e.retryAt, expires: e.retryAt || Date.now() + 60000 });
+      } else if (valid && e.status === 404) {
         await safeSet(platform, key, { error: e.message, status: e.status, expires: now + ERROR_CACHE_MS });
       }
       throw e;
@@ -266,6 +268,8 @@ const RepoAge = (() => {
       if (last && now - last < 86400000) return 0;
       const stale = [];
       for (const k of await platform.keys()) {
+        if (/^repo-age:v\d+:/.test(k) && !k.startsWith(CACHE_PREFIX)) { stale.push(k); continue; } // older cache format
+        if (k.startsWith('repo-age:pruned') && k !== PRUNE_KEY) { stale.push(k); continue; }
         if (!k.startsWith(CACHE_PREFIX) && !k.startsWith(RATE_PREFIX)) continue;
         const v = await platform.get(k);
         if (!v || !(v.expires > now)) stale.push(k);
@@ -383,6 +387,8 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
     badge.dataset.repo = repoKey;
     badge.replaceChildren(icon(doc), doc.createTextNode(state.text));
     badge.title = state.title || '';
+    // Keep "Checked … ago" honest in a tab that stays open: rebuild the tooltip when the pointer arrives.
+    badge.onmouseenter = state.data ? () => { badge.title = describe(state.data).title; } : null;
     if (state.href) badge.href = state.href; else badge.removeAttribute('href');
     const anchor = anchorFor(doc, repoPath);
     if (anchor && anchor.nextSibling !== badge) anchor.insertAdjacentElement('afterend', badge);
@@ -407,24 +413,28 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
       // Only show on pages with a repository header or crumb, not on user profile tabs or 404s.
       const anchor = anchorFor(doc, repoPath);
       if (!anchor) { if (badge) badge.remove(); return; }
-      if (key === current) {
+      if (key === current && !(state && state.expires && Date.now() > state.expires)) {
         if (state && (!badge || badge.dataset.repo !== key || badge.previousElementSibling !== anchor)) render(doc, key, state, repoPath);
         return;
       }
+      // A new repository, or the shown result has expired in a long-open tab: look it up (again).
       current = key;
       const mine = ++gen;
       state = { text: 'checking age…', title: 'Repo Age is looking up the oldest commit.' };
       render(doc, key, state, repoPath);
       let next;
       try {
-        next = describe(await lookup(parsed.owner, parsed.repo, platform));
+        const data = await lookup(parsed.owner, parsed.repo, platform);
+        const fetched = data.fetchedAt ? new Date(data.fetchedAt).getTime() : Date.now();
+        next = { ...describe(data), data, expires: fetched + (data.incomplete ? ERROR_CACHE_MS : data.empty ? EMPTY_CACHE_MS : CACHE_MS) };
       } catch (e) {
         if (mine !== gen) return;
         if (e.status === 404) { state = null; const b = doc.getElementById(BADGE_ID); if (b) b.remove(); return; }
         const until = e.retryAt ? ` until about ${new Date(e.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
         next = e.rateLimited
-          ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim() }
-          : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).` };
+          ? { text: 'age: rate-limited', title: `GitHub API rate limit reached${until}. Without a token GitHub allows 60 requests an hour (about 20 repositories). ${platform.tokenHelp || ''}`.trim(),
+              expires: Math.max(e.retryAt || 0, Date.now() + 60000) }
+          : { text: 'age: unavailable', title: `Repo Age could not reach the GitHub API (${e.message}).`, expires: Date.now() + 60000 };
       }
       if (mine !== gen) return;
       state = next;
@@ -450,6 +460,7 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
 
 // Browser extension platform: storage.local (promise API: Chrome MV3, Firefox, Safari) for the cache and token.
 // In a private/incognito window nothing is written: the cache lives in memory for that page only.
+// (Safari before 18 cannot tell private windows apart; see PRIVACY.md.)
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
   const store = api.storage.local;
@@ -466,7 +477,19 @@ color:var(--fgColor-muted,#59636e);text-decoration:none;background:transparent;c
         keys: async () => Object.keys(await store.get(null)),
         remove: (keys) => store.remove(keys),
       };
-  platform.token = async () => (await store.get('token')).token || '';
+  // Firefox: the background page hands out the token only while data consent ("authentication information")
+  // is granted, checked on every call. Chrome and Safari have no background page and read storage directly.
+  let viaBackground = true;
+  platform.token = async () => {
+    if (viaBackground) {
+      try {
+        const r = await api.runtime.sendMessage({ type: 'repo-age:token' });
+        if (r && typeof r.token === 'string') return r.token;
+      } catch { /* no background page here */ }
+      viaBackground = false;
+    }
+    return (await store.get('token')).token || '';
+  };
   platform.tokenHelp = 'Add a GitHub token in the Repo Age options to raise it to 5,000 an hour.';
   RepoAge.start(platform);
 })();
