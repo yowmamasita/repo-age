@@ -1,12 +1,14 @@
 # Repo Age for Reddit
 
-A moderator tool that replies to new text posts linking GitHub repositories with how old each repository is: the date of its oldest commit, when it was created on GitHub, and its commit count.
+Repo Age replies to text posts that link to GitHub repositories. It shows how long each repository’s default branch history goes back and links directly to the oldest commit.
 
-Why: AI tools made it easy to publish a repository that looks mature in a day. Age is one quick, factual signal for readers deciding how much to trust a project. It is not a verdict, and the reply says so.
+The reply explains why age alone cannot tell you whether to trust a project. Commit dates can be backdated, and a project may have started elsewhere.
 
 ## What it does
 
-- After Reddit has accepted a new **text post**, the app looks for links to up to three GitHub repositories in the body (link destinations and bare URLs whose host is github.com, not link labels or text inside code) and replies once with a small table: oldest commit date, age, date the repository was created on GitHub, commit count. The reply contains no links except to those repositories.
+- After Reddit has accepted a new **text post**, the app looks for links to up to three GitHub repositories in the body (link destinations and bare URLs whose host is github.com, not link labels or text inside code) and replies once with a short section per repository.
+- Select the date and short SHA to open the oldest commit on GitHub. Select the commit count to browse the default branch’s history. The reply also shows when the repository was created on GitHub and the last push to any branch. Dates are in UTC.
+- If GitHub cannot return the oldest commit, the reply labels the fallback age “on GitHub” and omits the commit link. Empty repositories show “No commits yet.”
 - It ignores link posts, crossposts, galleries, polls, removed, locked or archived posts, and posts older than 29 days. It reads the post again right before replying, describes only repositories the post still links, and never replies twice to the same post.
 - If the post is deleted or removed, the app deletes its reply. If the post is edited so it no longer links a repository the reply describes, the app deletes the reply. When Reddit can't confirm a change right away, or sending a reply timed out, an hourly task checks again (for up to 30 days).
 - Replies link each repository the way the post linked it, and say so when GitHub reports that it was renamed.
@@ -14,7 +16,7 @@ Why: AI tools made it easy to publish a repository that looks mature in a day. A
 
 ## Install and set up
 
-1. Install Repo Age from the Reddit App Directory on your community (you need full moderator permissions).
+1. Install [Repo Age from the Reddit App Directory](https://developers.reddit.com/apps/repo-age) on your community (you need full moderator permissions).
 2. Open the app's settings for your community:
 
 | Setting                                                             | Default |                                        |

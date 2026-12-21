@@ -203,53 +203,65 @@ const ymd = (d: string | number | Date): string =>
 const esc = (s: string): string =>
   s.replace(/([\\`*_{}[\]()#+!|<>~^])/g, '\\$1')
 
-/** The reply: a small table, then a plain note on what the numbers mean. No links except the repositories. */
+/** Keep every link under the path the post used, even after a rename. Reconciliation
+ * reads these links back to decide whether the reply still belongs on the post. */
+function formatRepo(ref: RepoRef, data: RepoData, now: Date): string {
+  const linked = `${ref.owner}/${ref.repo}`
+  const base = `https://github.com/${linked}`
+  const renamed =
+    data.fullName && data.fullName.toLowerCase() !== linked.toLowerCase()
+      ? ` (now ${esc(data.fullName)})`
+      : ''
+  const name = `[${esc(linked)}](${base})${renamed}`
+  const first = data.firstCommit
+  const history: string[] = []
+  const dates: string[] = []
+  let age = 'No commits yet'
+  if (first) {
+    age =
+      Date.parse(first.date) > now.getTime()
+        ? 'Future commit date'
+        : `${RepoAge.formatAge(first.date, now)} old`
+    const date = ymd(first.date)
+    const commit = /^[a-f0-9]{40}$/i.test(first.sha)
+      ? `[${date} · ${first.sha.slice(0, 7)}](${base}/commit/${first.sha})`
+      : date
+    history.push(`Oldest commit ${commit}`)
+  } else if (data.incomplete) {
+    age = data.createdAt
+      ? `${RepoAge.formatAge(data.createdAt, now)} on GitHub`
+      : 'Age unavailable'
+    history.push('Oldest commit unavailable')
+  }
+  if (data.commitCount) {
+    const count = data.commitCount.toLocaleString('en-US')
+    history.push(
+      `[${count} ${data.commitCount === 1 ? 'commit' : 'commits'}](${base}/commits/)`,
+    )
+  }
+  if (data.createdAt) {
+    const older =
+      first &&
+      Date.parse(data.createdAt) - Date.parse(first.date) > 30 * DAY * 1000
+    dates.push(
+      `On GitHub since ${ymd(data.createdAt)}${older ? ' (history is older)' : ''}`,
+    )
+  }
+  if (data.pushedAt && !data.empty)
+    dates.push(`Last push (any branch) ${ymd(data.pushedAt)}`)
+  return [`${name} · **${age}**`, history.join(' · '), dates.join(' · ')]
+    .filter(Boolean)
+    .join('  \n')
+}
+
 export function formatComment(
   rows: {ref: RepoRef; data: RepoData}[],
   now = new Date(),
 ): string {
-  const lines = [
-    'Repository age, from the oldest commit on the default branch:',
-    '',
-    '| Repository | Oldest commit | Age | On GitHub since | Commits |',
-    '|---|---|---|---|---|',
-  ]
-  for (const {ref, data} of rows) {
-    // Link to the repository as the post linked it (GitHub redirects renamed ones), so the reply always matches
-    // the post's links; mention the current name when GitHub reports a rename.
-    const linked = `${ref.owner}/${ref.repo}`
-    const renamed =
-      data.fullName && data.fullName.toLowerCase() !== linked.toLowerCase()
-        ? ` (now ${esc(data.fullName)})`
-        : ''
-    const name = `[${esc(linked)}](https://github.com/${linked})${renamed}`
-    const since = data.createdAt ? ymd(data.createdAt) : 'unknown'
-    const commits = data.commitCount
-      ? data.commitCount.toLocaleString('en-US')
-      : '–'
-    if (data.firstCommit) {
-      const older =
-        data.createdAt &&
-        new Date(data.createdAt).getTime() -
-          new Date(data.firstCommit.date).getTime() >
-          30 * DAY * 1000
-      lines.push(
-        `| ${name} | ${ymd(data.firstCommit.date)} | ${RepoAge.formatAge(data.firstCommit.date, now)} | ${since}${older ? ' (history is older)' : ''} | ${commits} |`,
-      )
-    } else if (data.incomplete) {
-      const age = data.createdAt
-        ? `${RepoAge.formatAge(data.createdAt, now)} on GitHub`
-        : 'unknown'
-      lines.push(`| ${name} | not available | ${age} | ${since} | ${commits} |`)
-    } else {
-      lines.push(`| ${name} | no commits yet | – | ${since} | – |`)
-    }
-  }
-  lines.push(
-    '',
-    "I'm an app this community's moderators installed. Age is one signal, not a verdict: commit dates are set by whoever made the commit, and a project's history may have started elsewhere.",
-  )
-  return lines.join('\n')
+  return [
+    ...rows.map(({ref, data}) => formatRepo(ref, data, now)),
+    "I'm an app this community's moderators installed. History covers the default branch. Dates can be backdated, and projects can predate GitHub.",
+  ].join('\n\n')
 }
 
 /** Why a post can't be answered, or null. */

@@ -24,12 +24,17 @@ const NOW = Date.parse('2026-12-21T04:00:00Z')
 const data: RepoData = {
   fullName: 'octocat/Hello-World',
   createdAt: '2011-01-26T19:01:12Z',
-  pushedAt: null,
+  pushedAt: '2026-12-17T14:15:00Z',
   defaultBranch: 'master',
   commitCount: 3,
   empty: false,
   incomplete: false,
-  firstCommit: {sha: 'x', date: '2011-01-26T19:06:43Z', message: 'm', url: 'u'},
+  firstCommit: {
+    sha: `a6b1c2d${'0'.repeat(33)}`,
+    date: '2011-01-26T19:06:43Z',
+    message: 'm',
+    url: 'u',
+  },
 }
 const post = (over: Partial<Post> = {}): Post => ({
   id: 't3_abc',
@@ -157,48 +162,104 @@ test('extractRepos: link destinations and bare URLs on github.com only, outside 
   )
 })
 
-test('formatComment: table, escaped names, older-history note, no links besides repositories', () => {
+const ref = {owner: 'octocat', repo: 'Hello-World'}
+const base = 'https://github.com/octocat/Hello-World'
+const render = (over: Partial<RepoData> = {}) =>
+  formatComment([{ref, data: {...data, ...over}}], new Date(NOW))
+
+test('reply links the dated short SHA to the full commit and the count to history', () => {
+  const t = render()
+  assert.equal(
+    t.split('\n\n')[0],
+    [
+      `[octocat/Hello-World](${base}) · **15 y 10 mo old**`,
+      `Oldest commit [2011-01-26 · a6b1c2d](${base}/commit/a6b1c2d${'0'.repeat(33)}) · [3 commits](${base}/commits/)`,
+      'On GitHub since 2011-01-26 · Last push (any branch) 2026-12-17',
+    ].join('  \n'),
+  )
+  assert.match(t, /moderators installed.*default branch/)
+  assert.deepEqual(extractRepos(t), [ref])
+  assert.ok(render({commitCount: 1}).includes(`[1 commit](${base}/commits/)`))
+  assert.match(render({commitCount: 12345}), /\[12,345 commits\]/)
+})
+
+test('links stay with their own repository, even for imported histories and escaped names', () => {
+  const second = {owner: 'o', repo: 'my_repo'}
+  const sha = 'b'.repeat(40)
   const t = formatComment(
     [
-      {ref: {owner: 'octocat', repo: 'Hello-World'}, data},
+      {ref, data},
       {
-        ref: {owner: 'o', repo: 'my_repo'},
+        ref: second,
         data: {
           ...data,
           fullName: 'o/my_repo',
           createdAt: '2026-01-01T00:00:00Z',
           firstCommit: {
-            sha: 'y',
+            sha,
             date: '2020-01-01T00:00:00Z',
-            message: 'm',
-            url: 'u',
+            message: 'do not quote',
+            url: 'https://example.org/',
           },
-        },
-      },
-      {
-        ref: {owner: 'big', repo: 'x'},
-        data: {
-          ...data,
-          fullName: 'big/x',
-          createdAt: '2020-01-01T00:00:00Z',
-          incomplete: true,
-          firstCommit: null,
         },
       },
     ],
     new Date(NOW),
   )
-  assert.match(
-    t,
-    /\| \[octocat\/Hello-World\]\(https:\/\/github.com\/octocat\/Hello-World\) \| 2011-01-26 \| 15 y 10 mo \| 2011-01-26 \| 3 \|/,
+  assert.match(t, /\n\n\[o\/my\\_repo\]/)
+  assert.match(t, /On GitHub since 2026-01-01 \(history is older\)/)
+  assert.deepEqual(extractRepos(t), [ref, second])
+  assert.deepEqual(
+    [...t.matchAll(/\]\((https?:[^)]+)\)/g)].map(m => m[1]),
+    [
+      base,
+      `${base}/commit/${data.firstCommit?.sha}`,
+      `${base}/commits/`,
+      'https://github.com/o/my_repo',
+      `https://github.com/o/my_repo/commit/${sha}`,
+      'https://github.com/o/my_repo/commits/',
+    ],
   )
-  assert.match(t, /\[o\/my\\_repo\]/)
-  assert.match(t, /\(history is older\)/)
-  assert.match(t, /not available \| 6 y 11 mo on GitHub/)
-  assert.match(t, /moderators installed\. Age is one signal, not a verdict/)
-  const links = [...t.matchAll(/\]\((https?:[^)]+)\)/g)].map(m => m[1])
-  assert.ok(links.every(l => l?.startsWith('https://github.com/')))
-  assert.doesNotMatch(t, /repo-age/)
+  assert.doesNotMatch(t, /do not quote|example\.org/)
+})
+
+test('a future date keeps the commit link without inventing an age', () => {
+  const sha = 'd'.repeat(40)
+  const t = render({
+    firstCommit: {sha, date: '2027-01-01T00:00:00Z', message: '', url: ''},
+  })
+  assert.match(t, /Future commit date/)
+  assert.ok(t.includes(`[2027-01-01 · ddddddd](${base}/commit/${sha})`))
+  assert.doesNotMatch(t, /just now old/)
+})
+
+test('a malformed SHA leaves a plain date, never an arbitrary link', () => {
+  const t = render({
+    firstCommit: {
+      sha: `${'a'.repeat(40)}](https://example.org)`,
+      date: '2020-01-01T00:00:00Z',
+      url: 'https://example.org/',
+      message: '',
+    },
+  })
+  assert.match(t, /Oldest commit 2020-01-01/)
+  assert.doesNotMatch(t, /example\.org|\/commit\//)
+})
+
+test('incomplete history never links a guessed commit, empty repos have no activity links', () => {
+  const partial = {firstCommit: null, incomplete: true, pushedAt: null}
+  const t = render(partial)
+  assert.match(t, /15 y 10 mo on GitHub/)
+  assert.match(t, /Oldest commit unavailable/)
+  assert.ok(t.includes(`[3 commits](${base}/commits/)`))
+  assert.doesNotMatch(t, /\/commit\/|Last push/)
+  const unknown = render({...partial, createdAt: null, commitCount: null})
+  assert.match(unknown, /Age unavailable/)
+  assert.doesNotMatch(unknown, /On GitHub since|\/commits?\//)
+  const empty = render({empty: true, firstCommit: null, commitCount: null})
+  assert.match(empty, /No commits yet/)
+  assert.match(empty, /On GitHub since 2011-01-26/)
+  assert.doesNotMatch(empty, /\/commits?\/|Oldest commit|Last push/)
 })
 
 test('replies once; the marker blocks every later attempt; nothing about the repos is stored', async () => {
@@ -600,13 +661,23 @@ test('with the marker gone, an existing reply on Reddit still prevents a second 
 
 test('a renamed repository: the reply links the name the post used and stays', async () => {
   const f = fake({
-    lookup: async () => ({...data, fullName: 'new-owner/New-Name'}),
+    lookup: async () => ({
+      ...data,
+      fullName: 'new-owner/New-Name',
+      firstCommit: {
+        sha: 'a'.repeat(40),
+        date: '2020-01-01T00:00:00Z',
+        message: '',
+        url: `https://github.com/new-owner/New-Name/commit/${'a'.repeat(40)}`,
+      },
+    }),
   })
   await handlePost(post(), f.deps)
   assert.match(
     f.live()[0]?.body ?? '',
     /\[octocat\/Hello-World\]\(https:\/\/github.com\/octocat\/Hello-World\) \(now new-owner\/New-Name\)/,
   )
+  assert.ok(f.live()[0]?.body.includes(`${base}/commit/${'a'.repeat(40)}`))
   assert.equal(await handleEdit('t3_abc', f.deps), 'replies match the post')
   assert.equal(f.live().length, 1)
 })

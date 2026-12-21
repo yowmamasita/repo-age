@@ -33,7 +33,7 @@ None of these is a verdict, and none says anything about a particular project's 
 | Firefox | [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/repo-age/) | in Mozilla review |
 | Chrome, Edge, Brave | [Chrome Web Store](https://chromewebstore.google.com/detail/repo-age/bkidiaaanlgikoojffgmdgchekpclgdk) | live (1.0.0; 1.2.0 in review) |
 | Safari (macOS) | [Mac App Store](https://apps.apple.com/app/id6850031342) | in App Review |
-| Reddit communities (for moderators) | [Repo Age for Reddit](reddit/README.md), a Devvit app that replies to posts linking GitHub repositories | in Reddit's app review |
+| Reddit communities (for moderators) | [Reddit App Directory](https://developers.reddit.com/apps/repo-age) · [Setup and reply details](reddit/README.md) | live |
 
 ## What exactly it measures
 
