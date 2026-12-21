@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "subreddits": [],
+  "dailyCap": 5,
+  "perSubredditDailyCap": 2,
+  "minGapMinutes": 20,
+  "maxGapMinutes": 60,
+  "maxPostAgeHours": 6,
+  "maxReposPerComment": 3
+}
