@@ -167,20 +167,33 @@ const base = 'https://github.com/octocat/Hello-World'
 const render = (over: Partial<RepoData> = {}) =>
   formatComment([{ref, data: {...data, ...over}}], new Date(NOW))
 
-test('reply links the dated short SHA to the full commit and the count to history', () => {
+/** Every table line has five cells, and a blank line ends the table before the note. */
+const assertTable = (reply: string, repos: number) => {
+  const [table = '', note] = reply.split('\n\n')
+  const lines = table.split('\n')
+  assert.equal(lines.length, repos + 2)
+  for (const line of lines)
+    assert.equal(line.match(/(?<!\\)\|/g)?.length, 6, line)
+  assert.match(note ?? '', /^I'm an app/)
+}
+
+test('a pipe in a name from GitHub cannot add a column', () => {
+  assertTable(render({fullName: 'octocat/a|b'}), 1)
+})
+
+test('reply is a table linking the dated short SHA to the full commit and the count to history', () => {
   const t = render()
   assert.equal(
     t.split('\n\n')[0],
     [
-      `[octocat/Hello-World](${base}) · **15 y 10 mo old**`,
-      `Oldest commit [2011-01-26 · a6b1c2d](${base}/commit/a6b1c2d${'0'.repeat(33)}) · [3 commits](${base}/commits/)`,
-      'On GitHub since 2011-01-26 · Last push (any branch) 2026-12-17',
-    ].join('  \n'),
+      '| Repository | Age | Oldest commit | Commits | On GitHub since |',
+      '|:--|:--|:--|--:|:--|',
+      `| [octocat/Hello-World](${base}) | **15 y 10 mo** | [2011-01-26 · a6b1c2d](${base}/commit/a6b1c2d${'0'.repeat(33)}) | [3](${base}/commits/) | 2011-01-26 |`,
+    ].join('\n'),
   )
   assert.match(t, /moderators installed.*default branch/)
   assert.deepEqual(extractRepos(t), [ref])
-  assert.ok(render({commitCount: 1}).includes(`[1 commit](${base}/commits/)`))
-  assert.match(render({commitCount: 12345}), /\[12,345 commits\]/)
+  assert.ok(render({commitCount: 12345}).includes(`[12,345](${base}/commits/)`))
 })
 
 test('links stay with their own repository, even for imported histories and escaped names', () => {
@@ -206,8 +219,9 @@ test('links stay with their own repository, even for imported histories and esca
     ],
     new Date(NOW),
   )
-  assert.match(t, /\n\n\[o\/my\\_repo\]/)
-  assert.match(t, /On GitHub since 2026-01-01 \(history is older\)/)
+  assert.match(t, /\n\| \[o\/my\\_repo\]/)
+  assertTable(t, 2)
+  assert.match(t, /\| 2026-01-01 \(history is older\) \|/)
   assert.deepEqual(extractRepos(t), [ref, second])
   assert.deepEqual(
     [...t.matchAll(/\]\((https?:[^)]+)\)/g)].map(m => m[1]),
@@ -230,7 +244,7 @@ test('a future date keeps the commit link without inventing an age', () => {
   })
   assert.match(t, /Future commit date/)
   assert.ok(t.includes(`[2027-01-01 · ddddddd](${base}/commit/${sha})`))
-  assert.doesNotMatch(t, /just now old/)
+  assert.doesNotMatch(t, /just now/)
 })
 
 test('a malformed SHA leaves a plain date, never an arbitrary link', () => {
@@ -242,7 +256,7 @@ test('a malformed SHA leaves a plain date, never an arbitrary link', () => {
       message: '',
     },
   })
-  assert.match(t, /Oldest commit 2020-01-01/)
+  assert.match(t, /\| 2020-01-01 \|/)
   assert.doesNotMatch(t, /example\.org|\/commit\//)
 })
 
@@ -250,16 +264,17 @@ test('incomplete history never links a guessed commit, empty repos have no activ
   const partial = {firstCommit: null, incomplete: true, pushedAt: null}
   const t = render(partial)
   assert.match(t, /15 y 10 mo on GitHub/)
-  assert.match(t, /Oldest commit unavailable/)
-  assert.ok(t.includes(`[3 commits](${base}/commits/)`))
-  assert.doesNotMatch(t, /\/commit\/|Last push/)
+  assert.match(t, /\| Unavailable \|/)
+  assert.ok(t.includes(`[3](${base}/commits/)`))
+  assert.doesNotMatch(t, /\/commit\//)
   const unknown = render({...partial, createdAt: null, commitCount: null})
-  assert.match(unknown, /Age unavailable/)
-  assert.doesNotMatch(unknown, /On GitHub since|\/commits?\//)
+  assert.match(unknown, /\*\*Unavailable\*\* \| Unavailable \| – \| – \|/)
+  assert.doesNotMatch(unknown, /\/commits?\//)
   const empty = render({empty: true, firstCommit: null, commitCount: null})
   assert.match(empty, /No commits yet/)
-  assert.match(empty, /On GitHub since 2011-01-26/)
-  assert.doesNotMatch(empty, /\/commits?\/|Oldest commit|Last push/)
+  assert.match(empty, /\*\*No commits yet\*\* \| – \| – \| 2011-01-26 \|/)
+  assert.doesNotMatch(empty, /\/commits?\//)
+  for (const reply of [t, unknown, empty]) assertTable(reply, 1)
 })
 
 test('replies once; the marker blocks every later attempt; nothing about the repos is stored', async () => {

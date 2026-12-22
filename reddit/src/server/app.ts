@@ -203,65 +203,58 @@ const ymd = (d: string | number | Date): string =>
 const esc = (s: string): string =>
   s.replace(/([\\`*_{}[\]()#+!|<>~^])/g, '\\$1')
 
-/** Keep every link under the path the post used, even after a rename. Reconciliation
- * reads these links back to decide whether the reply still belongs on the post. */
-function formatRepo(ref: RepoRef, data: RepoData, now: Date): string {
+/** One table row. Keep every link under the path the post used, even after a rename:
+ * reconciliation reads these links back to decide whether the reply still belongs on the post. */
+function formatRow(ref: RepoRef, data: RepoData, now: Date): string {
   const linked = `${ref.owner}/${ref.repo}`
   const base = `https://github.com/${linked}`
   const renamed =
     data.fullName && data.fullName.toLowerCase() !== linked.toLowerCase()
       ? ` (now ${esc(data.fullName)})`
       : ''
-  const name = `[${esc(linked)}](${base})${renamed}`
   const first = data.firstCommit
-  const history: string[] = []
-  const dates: string[] = []
   let age = 'No commits yet'
+  let oldest = '–'
   if (first) {
     age =
       Date.parse(first.date) > now.getTime()
         ? 'Future commit date'
-        : `${RepoAge.formatAge(first.date, now)} old`
+        : RepoAge.formatAge(first.date, now)
     const date = ymd(first.date)
-    const commit = /^[a-f0-9]{40}$/i.test(first.sha)
+    oldest = /^[a-f0-9]{40}$/i.test(first.sha)
       ? `[${date} · ${first.sha.slice(0, 7)}](${base}/commit/${first.sha})`
       : date
-    history.push(`Oldest commit ${commit}`)
   } else if (data.incomplete) {
     age = data.createdAt
       ? `${RepoAge.formatAge(data.createdAt, now)} on GitHub`
-      : 'Age unavailable'
-    history.push('Oldest commit unavailable')
+      : 'Unavailable'
+    oldest = 'Unavailable'
   }
-  if (data.commitCount) {
-    const count = data.commitCount.toLocaleString('en-US')
-    history.push(
-      `[${count} ${data.commitCount === 1 ? 'commit' : 'commits'}](${base}/commits/)`,
-    )
-  }
-  if (data.createdAt) {
-    const older =
-      first &&
-      Date.parse(data.createdAt) - Date.parse(first.date) > 30 * DAY * 1000
-    dates.push(
-      `On GitHub since ${ymd(data.createdAt)}${older ? ' (history is older)' : ''}`,
-    )
-  }
-  if (data.pushedAt && !data.empty)
-    dates.push(`Last push (any branch) ${ymd(data.pushedAt)}`)
-  return [`${name} · **${age}**`, history.join(' · '), dates.join(' · ')]
-    .filter(Boolean)
-    .join('  \n')
+  const commits = data.commitCount
+    ? `[${data.commitCount.toLocaleString('en-US')}](${base}/commits/)`
+    : '–'
+  const older =
+    first &&
+    data.createdAt &&
+    Date.parse(data.createdAt) - Date.parse(first.date) > 30 * DAY * 1000
+  const since = data.createdAt
+    ? `${ymd(data.createdAt)}${older ? ' (history is older)' : ''}`
+    : '–'
+  return `| [${esc(linked)}](${base})${renamed} | **${age}** | ${oldest} | ${commits} | ${since} |`
 }
 
+/** The reply: one table with a row per repository, then a note on what the numbers mean. */
 export function formatComment(
   rows: {ref: RepoRef; data: RepoData}[],
   now = new Date(),
 ): string {
   return [
-    ...rows.map(({ref, data}) => formatRepo(ref, data, now)),
+    '| Repository | Age | Oldest commit | Commits | On GitHub since |',
+    '|:--|:--|:--|--:|:--|',
+    ...rows.map(({ref, data}) => formatRow(ref, data, now)),
+    '',
     "I'm an app this community's moderators installed. History covers the default branch. Dates can be backdated, and projects can predate GitHub.",
-  ].join('\n\n')
+  ].join('\n')
 }
 
 /** Why a post can't be answered, or null. */

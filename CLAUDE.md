@@ -59,7 +59,7 @@ eligibility and cleanup in `reddit/src/server/app.ts`. Runtime adapters live in
 - Reply once per eligible post, covering up to three repositories. Reserve the
   reply and queue a check before sending. If the outcome is uncertain, reconcile
   against the app's comments on Reddit. Never resend blindly.
-- Link the date and short SHA to `/commit/<full SHA>` and the count to `/commits/`.
+- Reply with one table, a row per repository. Link the date and short SHA to `/commit/<full SHA>` and the count to `/commits/`.
   Build both URLs from the repository path in the post, even after a rename.
   Cleanup reads those links back and removes replies for missing repositories.
   Omit the commit link if the SHA is unavailable or invalid.

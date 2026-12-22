@@ -6,8 +6,8 @@ The reply explains why age alone cannot tell you whether to trust a project. Com
 
 ## What it does
 
-- After Reddit has accepted a new **text post**, the app looks for links to up to three GitHub repositories in the body (link destinations and bare URLs whose host is github.com, not link labels or text inside code) and replies once with a short section per repository.
-- Select the date and short SHA to open the oldest commit on GitHub. Select the commit count to browse the default branch’s history. The reply also shows when the repository was created on GitHub and the last push to any branch. Dates are in UTC.
+- After Reddit has accepted a new **text post**, the app looks for links to up to three GitHub repositories in the body (link destinations and bare URLs whose host is github.com, not link labels or text inside code) and replies once with a table, one row per repository.
+- Select the date and short SHA to open the oldest commit on GitHub. Select the commit count to browse the default branch’s history. The reply also shows when the repository was created on GitHub. Dates are in UTC.
 - If GitHub cannot return the oldest commit, the reply labels the fallback age “on GitHub” and omits the commit link. Empty repositories show “No commits yet.”
 - It ignores link posts, crossposts, galleries, polls, removed, locked or archived posts, and posts older than 29 days. It reads the post again right before replying, describes only repositories the post still links, and never replies twice to the same post.
 - If the post is deleted or removed, the app deletes its reply. If the post is edited so it no longer links a repository the reply describes, the app deletes the reply. When Reddit can't confirm a change right away, or sending a reply timed out, an hourly task checks again (for up to 30 days).
