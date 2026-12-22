@@ -81,7 +81,7 @@ An install count alone does not establish public approval.
 [Greasy Fork](https://greasyfork.org/scripts/612114-repo-age) and the
 [Chrome Web Store](https://chromewebstore.google.com/detail/repo-age/bkidiaaanlgikoojffgmdgchekpclgdk)
 had 1.2.0 live. [Reddit](https://developers.reddit.com/apps/repo-age) had
-0.0.11 public. [Firefox](https://addons.mozilla.org/firefox/addon/repo-age/)
+0.0.12 public. [Firefox](https://addons.mozilla.org/firefox/addon/repo-age/)
 and [Safari for macOS](https://apps.apple.com/app/id6850031342) were awaiting
 initial review of 1.0.0. Recheck before acting. After each initial approval,
 prepare the current browser release for that store and refresh the README
